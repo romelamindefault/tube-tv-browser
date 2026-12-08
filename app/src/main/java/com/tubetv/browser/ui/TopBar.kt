@@ -8,7 +8,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AdsClick
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -66,6 +66,7 @@ fun TopBar(
     adBlockStats: AdBlockStats,
     adBlockEnabled: Boolean,
     cursorModeEnabled: Boolean,
+    onOpenHome: () -> Unit,
     onOpenChannels: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -106,6 +107,12 @@ fun TopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                TvFocusableIconButton(
+                    icon = Icons.Rounded.Home,
+                    contentDescription = "Channel Home",
+                    onClick = onOpenHome
+                )
+
                 TvFocusableButton(
                     text = activeChannel?.name ?: "Channels",
                     icon = Icons.Rounded.Tv,
@@ -150,7 +157,6 @@ fun TopBar(
                             urlFocused = it.isFocused
                             if (it.isFocused) onAnyFocusOrInteraction()
                         }
-                        .focusable()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,

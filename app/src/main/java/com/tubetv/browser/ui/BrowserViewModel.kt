@@ -57,7 +57,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val cursorController = VirtualCursorController(
         scope = viewModelScope,
-        onExitToTopBar = { showTopBar() }
+        onTopBarTrigger = { showTopBar() }
     )
 
     val channels: StateFlow<List<Channel>> = channelRepository.channels
@@ -70,13 +70,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val detectedStreams: StateFlow<List<VideoStream>> = webViewController.detectedStreams
     val cursorState: StateFlow<VirtualCursorState> = cursorController.state
 
+    private val _isHomeScreen = MutableStateFlow(true)
+    val isHomeScreen: StateFlow<Boolean> = _isHomeScreen.asStateFlow()
+
     private val _activeChannel = MutableStateFlow<Channel?>(null)
     val activeChannel: StateFlow<Channel?> = _activeChannel.asStateFlow()
 
     private val _channelDrawerOpen = MutableStateFlow(false)
     val channelDrawerOpen: StateFlow<Boolean> = _channelDrawerOpen.asStateFlow()
 
-    private val _topBarVisible = MutableStateFlow(true)
+    private val _topBarVisible = MutableStateFlow(false)
     val topBarVisible: StateFlow<Boolean> = _topBarVisible.asStateFlow()
 
     private val _cursorModeEnabled = MutableStateFlow(settings.value.defaultCursorMode)
@@ -102,24 +105,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             filterListRepository.initialize()
             channelRepository.initialize()
-            val first = channels.value.firstOrNull()
-            if (first != null && _activeChannel.value == null) {
-                selectChannel(first)
-            }
         }
-        scheduleTopBarAutoHide()
     }
 
     fun getOrCreateWebView(): WebView = webViewController.getOrCreateWebView()
 
+    fun openHomeScreen() {
+        cursorController.clearHeldKeys()
+        _playerSession.value = null
+        _channelDrawerOpen.value = false
+        hideTopBar()
+        webViewController.pauseMediaInPage()
+        _isHomeScreen.value = true
+    }
+
     fun selectChannel(channel: Channel) {
+        _isHomeScreen.value = false
         _activeChannel.value = channel
         _channelDrawerOpen.value = false
         _playerSession.value = null
+        hideTopBar()
         applyEffectiveOptions(channel, settings.value)
         webViewController.loadUrl(channel.url)
         showChannelBanner(channel)
-        showTopBar()
     }
 
     fun zapNextChannel() {
@@ -141,10 +149,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
             "https://duckduckgo.com/?q=$encoded"
         }
+        _isHomeScreen.value = false
         _activeModal.value = ActiveModal.None
         _playerSession.value = null
-        webViewController.loadUrl(target)
         hideTopBar()
+        webViewController.loadUrl(target)
     }
 
     fun openStreamInNativePlayer() {

@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 3. When a modal dialog is open, BACK closes it cleanly; other keys use Compose focus
+        // 3. When a modal dialog is open, BACK closes it cleanly; other keys go to Compose + EditText
         if (viewModel.activeModal.value != ActiveModal.None) {
             if (isDown && code == KeyEvent.KEYCODE_BACK) {
                 viewModel.closeModal()
@@ -70,7 +70,12 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 4. When Channel Drawer is open, BACK closes it
+        // 4. When Channel Homepage is active, let Compose handle all D-pad navigation & BACK
+        if (viewModel.isHomeScreen.value) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        // 5. When Channel Drawer is open, BACK closes it
         if (viewModel.channelDrawerOpen.value) {
             if (isDown && code == KeyEvent.KEYCODE_BACK) {
                 viewModel.toggleChannelDrawer(false)
@@ -79,7 +84,7 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 5. WebView HTML5 custom fullscreen view fallback
+        // 6. WebView HTML5 custom fullscreen view fallback
         if (viewModel.webUiState.value.customFullscreenView != null) {
             if (isDown && code == KeyEvent.KEYCODE_BACK) {
                 viewModel.webViewController.exitCustomFullscreen()
@@ -88,7 +93,7 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 6. Menu key always toggles TopBar
+        // 7. Menu key toggles TopBar
         if (isDown && code == KeyEvent.KEYCODE_MENU) {
             if (viewModel.topBarVisible.value) {
                 viewModel.hideTopBar()
@@ -98,9 +103,9 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        // 7. When TopBar is visible, let Compose handle D-pad focus; DPAD_DOWN / BACK returns to WebView
+        // 8. When TopBar is visible, DPAD_DOWN / BACK returns immediately to WebView Mouse Cursor
         if (viewModel.topBarVisible.value) {
-            if (isDown && code == KeyEvent.KEYCODE_BACK) {
+            if (isDown && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
                 viewModel.hideTopBar()
                 return true
             }
@@ -108,15 +113,15 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 8. WebView is active: BACK navigates WebView history or reveals TopBar/Channels
+        // 9. WebView is active: BACK navigates WebView history or returns to Channel Homepage
         if (isDown && code == KeyEvent.KEYCODE_BACK) {
             if (!viewModel.webViewController.goBack()) {
-                viewModel.showTopBar()
+                viewModel.openHomeScreen()
             }
             return true
         }
 
-        // 9. Virtual Cursor Mode intercepts D-pad/Center for smooth WebView pointer
+        // 10. Mouse Cursor Mode (default) intercepts D-pad/Center for smooth WebView pointer
         if (viewModel.cursorModeEnabled.value) {
             val wv = viewModel.getOrCreateWebView()
             if (viewModel.cursorController.handleKeyEvent(event, wv)) {

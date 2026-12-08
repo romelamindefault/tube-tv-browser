@@ -11,15 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,16 +22,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tubetv.browser.ui.components.TvFocusableButton
 import com.tubetv.browser.ui.components.TvFocusableChip
+import com.tubetv.browser.ui.components.TvTextField
 import com.tubetv.browser.ui.theme.TvColors
 
 @Composable
@@ -46,21 +38,16 @@ fun UrlInputDialog(
     onDismiss: () -> Unit
 ) {
     var input by remember { mutableStateOf(initialUrl) }
-    val fieldFocus = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        runCatching { fieldFocus.requestFocus() }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f)),
+            .background(Color.Black.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 520.dp, max = 700.dp)
+                .widthIn(min = 540.dp, max = 720.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvColors.Surface)
                 .border(1.5.dp, TvColors.BorderSubtle, RoundedCornerShape(18.dp))
@@ -74,29 +61,14 @@ fun UrlInputDialog(
                 fontWeight = FontWeight.Bold
             )
 
-            OutlinedTextField(
+            TvTextField(
                 value = input,
                 onValueChange = { input = it },
-                singleLine = true,
-                label = { Text("Website URL or search query") },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Go
-                ),
-                keyboardActions = KeyboardActions(
-                    onGo = { onNavigate(input) }
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = TvColors.AccentCyan,
-                    unfocusedBorderColor = TvColors.BorderSubtle,
-                    focusedTextColor = TvColors.TextPrimary,
-                    unfocusedTextColor = TvColors.TextPrimary,
-                    focusedLabelColor = TvColors.AccentCyan,
-                    unfocusedLabelColor = TvColors.TextSecondary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(fieldFocus)
+                label = "Website URL or search query (press OK to type)",
+                placeholder = "https://example.com or search terms",
+                requestInitialFocus = true,
+                onDone = { onNavigate(input) },
+                modifier = Modifier.fillMaxWidth()
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

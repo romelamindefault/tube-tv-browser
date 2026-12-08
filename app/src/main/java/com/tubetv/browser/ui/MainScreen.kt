@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +47,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
     val detectedStreams by viewModel.detectedStreams.collectAsStateWithLifecycle()
     val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
 
+    val isHomeScreen by viewModel.isHomeScreen.collectAsStateWithLifecycle()
     val activeChannel by viewModel.activeChannel.collectAsStateWithLifecycle()
     val drawerOpen by viewModel.channelDrawerOpen.collectAsStateWithLifecycle()
     val topBarVisible by viewModel.topBarVisible.collectAsStateWithLifecycle()
@@ -71,7 +75,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
 
         // 2. WebView fullscreen HTML5 custom view fallback (when user picks WebView player)
         val customView = webState.customFullscreenView
-        if (customView != null) {
+        if (!isHomeScreen && customView != null) {
             AndroidView(
                 factory = { ctx ->
                     FrameLayout(ctx).apply {
@@ -91,27 +95,82 @@ fun MainScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // 3. Smooth D-pad virtual cursor overlay
-        val showCursor = cursorModeEnabled &&
+        // 3. Dedicated TV Channel Guide Homepage
+        if (isHomeScreen) {
+            HomeScreen(
+                channels = channels,
+                adBlockStats = adBlockStats,
+                adBlockEnabled = settings.adBlockGlobalEnabled,
+                onSelectChannel = { viewModel.selectChannel(it) },
+                onAddChannel = { viewModel.openModal(ActiveModal.ChannelEditor(null)) },
+                onEditChannel = { viewModel.openModal(ActiveModal.ChannelEditor(it)) },
+                onDeleteChannel = { viewModel.deleteChannel(it.id) },
+                onImportChannels = { viewModel.openModal(ActiveModal.ImportChannels) },
+                onOpenUrlInput = { viewModel.openModal(ActiveModal.UrlInput) },
+                onOpenAdBlock = { viewModel.openModal(ActiveModal.AdBlock) },
+                onOpenSettings = { viewModel.openModal(ActiveModal.Settings) }
+            )
+        }
+
+        // 4. Corner Menu/Home hotspot pill + classic Mouse Cursor overlay inside WebView
+        val showCursor = !isHomeScreen &&
+            cursorModeEnabled &&
             playerSession == null &&
             customView == null &&
             !drawerOpen &&
             !topBarVisible &&
             activeModal == ActiveModal.None
+
+        if (showCursor) {
+            val hotspotActive = cursorState.isHoveringMenuHotspot
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (hotspotActive) TvColors.AccentCyan.copy(alpha = 0.9f)
+                        else TvColors.Surface.copy(alpha = 0.72f)
+                    )
+                    .border(
+                        width = if (hotspotActive) 2.dp else 1.dp,
+                        color = if (hotspotActive) Color.White else TvColors.BorderSubtle,
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "Menu",
+                    tint = if (hotspotActive) Color.Black else TvColors.TextPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Menu",
+                    color = if (hotspotActive) Color.Black else TvColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
         VirtualCursorOverlay(
             cursorState = cursorState,
             visible = showCursor
         )
 
-        // 4. Auto-hiding TV Top Bar
+        // 5. Auto-hiding TV Top Bar
         TopBar(
-            visible = topBarVisible && playerSession == null,
+            visible = !isHomeScreen && topBarVisible && playerSession == null,
             activeChannel = activeChannel,
             webState = webState,
             detectedStreams = detectedStreams,
             adBlockStats = adBlockStats,
             adBlockEnabled = effectiveAdBlock,
             cursorModeEnabled = cursorModeEnabled,
+            onOpenHome = { viewModel.openHomeScreen() },
             onOpenChannels = { viewModel.toggleChannelDrawer(true) },
             onBack = { viewModel.webViewController.goBack() },
             onForward = { viewModel.webViewController.goForward() },
@@ -125,9 +184,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        // 5. Left TV Channel Drawer
+        // 6. Left TV Channel Drawer
         ChannelDrawer(
-            visible = drawerOpen && playerSession == null,
+            visible = !isHomeScreen && drawerOpen && playerSession == null,
             channels = channels,
             activeChannelId = activeChannel?.id,
             onSelectChannel = { viewModel.selectChannel(it) },
@@ -139,9 +198,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
             onClose = { viewModel.toggleChannelDrawer(false) }
         )
 
-        // 6. Channel Zap Banner OSD (top-right)
+        // 7. Channel Zap Banner OSD (top-right)
         AnimatedVisibility(
-            visible = channelBanner != null && playerSession == null,
+            visible = !isHomeScreen && channelBanner != null && playerSession == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -190,7 +249,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // 7. Fullscreen Highest-Quality Native Video Player
+        // 8. Fullscreen Highest-Quality Native Video Player
         playerSession?.let { session ->
             NativeVideoPlayer(
                 session = session,
@@ -201,12 +260,12 @@ fun MainScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // 8. Modals
+        // 9. Modals (available from both Homepage and Browser)
         when (val modal = activeModal) {
             ActiveModal.None -> Unit
             ActiveModal.UrlInput -> {
                 UrlInputDialog(
-                    initialUrl = webState.url,
+                    initialUrl = if (isHomeScreen) "" else webState.url,
                     onNavigate = { viewModel.loadCustomUrl(it) },
                     onDismiss = { viewModel.closeModal() }
                 )
@@ -260,7 +319,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // 9. Lightweight Toast Banner
+        // 10. Lightweight Toast Banner
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),

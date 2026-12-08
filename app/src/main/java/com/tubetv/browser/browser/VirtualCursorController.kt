@@ -1,10 +1,12 @@
 package com.tubetv.browser.browser
 
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.WebView
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,17 +21,19 @@ data class VirtualCursorState(
     val viewportWidth: Float = 1280f,
     val viewportHeight: Float = 720f,
     val isPressed: Boolean = false,
+    val isHoveringMenuHotspot: Boolean = false,
     val lastActiveMs: Long = System.currentTimeMillis()
 )
 
 /**
- * Smooth 60fps virtual pointer driven by TV remote D-pad keys over a WebView.
+ * Smooth 60fps mouse cursor driven by TV remote D-pad keys over a WebView.
  * Supports acceleration on held D-pad keys, edge auto-scrolling, top-edge focus handoff
- * to the Top Bar, and synthetic click dispatch on DPAD_CENTER / ENTER.
+ * and top-left Menu hotspot click to open the Top Bar, hover events, and reliable
+ * asynchronous touchscreen-sourced MotionEvent click dispatch.
  */
 class VirtualCursorController(
     private val scope: CoroutineScope,
-    private val onExitToTopBar: () -> Unit
+    private val onTopBarTrigger: () -> Unit
 ) {
     private val _state = MutableStateFlow(VirtualCursorState())
     val state: StateFlow<VirtualCursorState> = _state.asStateFlow()
@@ -48,7 +52,8 @@ class VirtualCursorController(
             x = newX,
             y = newY,
             viewportWidth = widthPx.toFloat(),
-            viewportHeight = heightPx.toFloat()
+            viewportHeight = heightPx.toFloat(),
+            isHoveringMenuHotspot = isInsideMenuHotspot(newX, newY)
         )
     }
 
@@ -56,10 +61,13 @@ class VirtualCursorController(
         heldDirections.clear()
         tickerJob?.cancel()
         tickerJob = null
+        if (_state.value.isPressed) {
+            _state.value = _state.value.copy(isPressed = false)
+        }
     }
 
     /**
-     * Handles a KeyEvent while the WebView is active in Cursor Mode.
+     * Handles a KeyEvent while the WebView is active in Mouse Cursor Mode.
      * Returns true if consumed.
      */
     fun handleKeyEvent(event: KeyEvent, webView: WebView?): Boolean {
@@ -77,7 +85,7 @@ class VirtualCursorController(
                     (webView == null || !webView.canScrollVertically(-1))
                 ) {
                     clearHeldKeys()
-                    onExitToTopBar()
+                    onTopBarTrigger()
                     return true
                 }
 
@@ -101,12 +109,24 @@ class VirtualCursorController(
 
         if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                _state.value = _state.value.copy(isPressed = true, lastActiveMs = System.currentTimeMillis())
+                _state.value = _state.value.copy(
+                    isPressed = true,
+                    lastActiveMs = System.currentTimeMillis()
+                )
                 return true
             } else if (event.action == KeyEvent.ACTION_UP) {
-                _state.value = _state.value.copy(isPressed = false, lastActiveMs = System.currentTimeMillis())
+                val cur = _state.value
+                _state.value = cur.copy(
+                    isPressed = false,
+                    lastActiveMs = System.currentTimeMillis()
+                )
+                if (cur.isHoveringMenuHotspot) {
+                    clearHeldKeys()
+                    onTopBarTrigger()
+                    return true
+                }
                 if (webView != null) {
-                    dispatchClick(webView, _state.value.x, _state.value.y)
+                    dispatchClick(webView, cur.x, cur.y)
                 }
                 return true
             }
@@ -118,7 +138,7 @@ class VirtualCursorController(
     private fun ensureTickerRunning(webView: WebView?) {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            delay(140L) // brief delay after initial tap before smooth repeat glides
+            delay(130L) // brief delay after initial tap before smooth repeat glides
             while (isActive && heldDirections.isNotEmpty()) {
                 stepMovement(webView, singleStepBoost = false)
                 delay(16L)
@@ -130,10 +150,10 @@ class VirtualCursorController(
         val cur = _state.value
         val heldMs = (SystemClock.uptimeMillis() - holdStartMs).coerceAtLeast(0L)
         val speed = when {
-            singleStepBoost -> 14f
-            heldMs < 250L -> 10f
-            heldMs < 650L -> 19f
-            else -> 30f
+            singleStepBoost -> 15f
+            heldMs < 240L -> 11f
+            heldMs < 620L -> 20f
+            else -> 32f
         }
 
         var dx = 0f
@@ -168,27 +188,135 @@ class VirtualCursorController(
             }
         }
 
-        nextX = nextX.coerceIn(6f, (cur.viewportWidth - 6f).coerceAtLeast(6f))
-        nextY = nextY.coerceIn(6f, (cur.viewportHeight - 6f).coerceAtLeast(6f))
+        nextX = nextX.coerceIn(4f, (cur.viewportWidth - 4f).coerceAtLeast(4f))
+        nextY = nextY.coerceIn(4f, (cur.viewportHeight - 4f).coerceAtLeast(4f))
 
         _state.value = cur.copy(
             x = nextX,
             y = nextY,
+            isHoveringMenuHotspot = isInsideMenuHotspot(nextX, nextY),
             lastActiveMs = System.currentTimeMillis()
         )
+
+        if (webView != null) {
+            dispatchHoverMove(webView, nextX, nextY)
+        }
     }
 
-    private fun dispatchClick(webView: WebView, x: Float, y: Float) {
-        val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-        val up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
-        webView.dispatchTouchEvent(down)
-        webView.dispatchTouchEvent(up)
-        down.recycle()
-        up.recycle()
+    private fun dispatchHoverMove(webView: WebView, screenX: Float, screenY: Float) {
+        val (localX, localY) = toWebViewCoords(webView, screenX, screenY)
+        val now = SystemClock.uptimeMillis()
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_MOUSE
+            }
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = localX
+                y = localY
+                pressure = 0f
+                size = 1f
+            }
+        )
+        val hover = MotionEvent.obtain(
+            now,
+            now,
+            MotionEvent.ACTION_HOVER_MOVE,
+            1,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_MOUSE,
+            0
+        )
+        webView.dispatchGenericMotionEvent(hover)
+        hover.recycle()
     }
+
+    private fun dispatchClick(webView: WebView, screenX: Float, screenY: Float) {
+        val (localX, localY) = toWebViewCoords(webView, screenX, screenY)
+        val downTime = SystemClock.uptimeMillis()
+
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = localX
+                y = localY
+                pressure = 1f
+                size = 1f
+            }
+        )
+
+        val downEvent = MotionEvent.obtain(
+            downTime,
+            downTime,
+            MotionEvent.ACTION_DOWN,
+            1,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
+        webView.requestFocus()
+        webView.dispatchTouchEvent(downEvent)
+        downEvent.recycle()
+
+        scope.launch(Dispatchers.Main) {
+            delay(45L)
+            val upTime = SystemClock.uptimeMillis()
+            val upEvent = MotionEvent.obtain(
+                downTime,
+                upTime,
+                MotionEvent.ACTION_UP,
+                1,
+                props,
+                coords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+            webView.dispatchTouchEvent(upEvent)
+            upEvent.recycle()
+        }
+    }
+
+    private fun toWebViewCoords(webView: WebView, screenX: Float, screenY: Float): Pair<Float, Float> {
+        val loc = IntArray(2)
+        webView.getLocationInWindow(loc)
+        val localX = (screenX - loc[0]).coerceIn(0f, (webView.width - 1).coerceAtLeast(1).toFloat())
+        val localY = (screenY - loc[1]).coerceIn(0f, (webView.height - 1).coerceAtLeast(1).toFloat())
+        return localX to localY
+    }
+
+    private fun isInsideMenuHotspot(x: Float, y: Float): Boolean =
+        x <= MENU_HOTSPOT_WIDTH_PX && y <= MENU_HOTSPOT_HEIGHT_PX
 
     companion object {
-        private const val TOP_EDGE_HANDOFF_PX = 20f
+        private const val TOP_EDGE_HANDOFF_PX = 18f
+        private const val MENU_HOTSPOT_WIDTH_PX = 180f
+        private const val MENU_HOTSPOT_HEIGHT_PX = 68f
     }
 }

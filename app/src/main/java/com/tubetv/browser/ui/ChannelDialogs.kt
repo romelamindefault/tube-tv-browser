@@ -1,5 +1,6 @@
 package com.tubetv.browser.ui
 
+import android.text.InputType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -17,11 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,8 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,6 +35,7 @@ import com.tubetv.browser.data.Channel
 import com.tubetv.browser.ui.components.TvFocusableButton
 import com.tubetv.browser.ui.components.TvFocusableChip
 import com.tubetv.browser.ui.components.TvFocusableIconButton
+import com.tubetv.browser.ui.components.TvTextField
 import com.tubetv.browser.ui.components.TvToggleRow
 import com.tubetv.browser.ui.theme.TvColors
 import java.util.UUID
@@ -59,11 +55,6 @@ fun ChannelEditorDialog(
     var adBlockEnabled by remember { mutableStateOf(existing?.adBlockEnabled ?: true) }
     var autoNativePlayer by remember { mutableStateOf(existing?.autoNativePlayer ?: true) }
 
-    val nameFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { nameFocus.requestFocus() }
-    }
-
     val colorChoices = listOf(
         "Cyan" to 0xFF00E5FFL,
         "Amber" to 0xFFFFB300L,
@@ -75,12 +66,12 @@ fun ChannelEditorDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f)),
+            .background(Color.Black.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 540.dp, max = 700.dp)
+                .widthIn(min = 560.dp, max = 720.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvColors.Surface)
                 .border(1.5.dp, TvColors.BorderSubtle, RoundedCornerShape(18.dp))
@@ -109,25 +100,24 @@ fun ChannelEditorDialog(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(
+                TvTextField(
                     value = name,
                     onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("Channel Name") },
-                    colors = tvTextFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(nameFocus)
+                    label = "Channel Name (press OK to type)",
+                    placeholder = "e.g. My Tube Channel",
+                    inputType = InputType.TYPE_CLASS_TEXT,
+                    requestInitialFocus = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
+                TvTextField(
                     value = url,
                     onValueChange = { url = it },
-                    singleLine = true,
-                    label = { Text("Site URL (e.g. https://site.com)") },
-                    colors = tvTextFieldColors(),
+                    label = "Site URL (press OK to type)",
+                    placeholder = "https://example.com",
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -216,16 +206,11 @@ fun ImportChannelsDialog(
 ) {
     var text by remember { mutableStateOf("") }
     var replaceExisting by remember { mutableStateOf(false) }
-    val fieldFocus = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        runCatching { fieldFocus.requestFocus() }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f)),
+            .background(Color.Black.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -249,15 +234,15 @@ fun ImportChannelsDialog(
                 fontSize = 13.sp
             )
 
-            OutlinedTextField(
+            TvTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text("Channel list") },
-                colors = tvTextFieldColors(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(170.dp)
-                    .focusRequester(fieldFocus)
+                label = "Channel list (press OK to type/paste)",
+                placeholder = "Channel One | https://site1.com\nsite2.tv",
+                singleLine = false,
+                minLines = 5,
+                requestInitialFocus = true,
+                modifier = Modifier.fillMaxWidth()
             )
 
             TvToggleRow(
@@ -286,13 +271,3 @@ fun ImportChannelsDialog(
         }
     }
 }
-
-@Composable
-internal fun tvTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = TvColors.AccentCyan,
-    unfocusedBorderColor = TvColors.BorderSubtle,
-    focusedTextColor = TvColors.TextPrimary,
-    unfocusedTextColor = TvColors.TextPrimary,
-    focusedLabelColor = TvColors.AccentCyan,
-    unfocusedLabelColor = TvColors.TextSecondary
-)

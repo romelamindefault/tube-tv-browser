@@ -1,5 +1,6 @@
 package com.tubetv.browser.ui
 
+import android.text.InputType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -49,6 +49,7 @@ import com.tubetv.browser.ui.components.TvFocusableButton
 import com.tubetv.browser.ui.components.TvFocusableChip
 import com.tubetv.browser.ui.components.TvFocusableIconButton
 import com.tubetv.browser.ui.components.TvFocusableRow
+import com.tubetv.browser.ui.components.TvTextField
 import com.tubetv.browser.ui.theme.TvColors
 
 @Composable
@@ -182,23 +183,29 @@ fun AdBlockDialog(
                 // Add remote filter list bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TvTextField(
                         value = newListName,
                         onValueChange = { newListName = it },
-                        singleLine = true,
-                        label = { Text("List Name (optional)") },
-                        colors = tvTextFieldColors(),
+                        label = "List Name (optional)",
+                        placeholder = "e.g. Custom Ads",
+                        inputType = InputType.TYPE_CLASS_TEXT,
                         modifier = Modifier.weight(0.32f)
                     )
-                    OutlinedTextField(
+                    TvTextField(
                         value = newListUrl,
                         onValueChange = { newListUrl = it },
-                        singleLine = true,
-                        label = { Text("Filter List URL (EasyList / ABP / Hosts)") },
-                        colors = tvTextFieldColors(),
+                        label = "Filter List URL (EasyList / ABP / Hosts)",
+                        placeholder = "https://.../list.txt",
+                        onDone = {
+                            if (newListUrl.isNotBlank()) {
+                                onAddSubscription(newListName, newListUrl)
+                                newListName = ""
+                                newListUrl = ""
+                            }
+                        },
                         modifier = Modifier.weight(0.50f)
                     )
                     TvFocusableButton(
@@ -289,15 +296,20 @@ fun AdBlockDialog(
                 // Custom Rules Tab
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TvTextField(
                         value = newCustomRule,
                         onValueChange = { newCustomRule = it },
-                        singleLine = true,
-                        label = { Text("Add rule (e.g. ||adsite.com^, ##.banner, *preroll*)") },
-                        colors = tvTextFieldColors(),
+                        label = "Add rule (e.g. ||adsite.com^, ##.banner, *preroll*)",
+                        placeholder = "||adsite.com^",
+                        onDone = {
+                            if (newCustomRule.isNotBlank()) {
+                                onAddCustomRule(newCustomRule)
+                                newCustomRule = ""
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     TvFocusableButton(
