@@ -1,0 +1,782 @@
+package com.tubetv.browser.player
+
+import android.view.KeyEvent
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Web
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.PlayerView
+import com.tubetv.browser.ui.components.TvFocusableButton
+import com.tubetv.browser.ui.components.TvFocusableIconButton
+import com.tubetv.browser.ui.components.TvFocusableRow
+import com.tubetv.browser.ui.theme.TvColors
+import kotlinx.coroutines.delay
+
+/**
+ * Fullscreen TV-first ExoPlayer with:
+ * - Highest quality forced by default (adaptive max bitrate + highest MP4 variant)
+ * - D-pad accessible Quality Picker (seamless adaptive track switching & direct variant switching)
+ * - Fast D-pad seek (-10s/+10s), speed control, channel zapping, and WebView fallback
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun NativeVideoPlayer(
+    session: PlayerSession,
+    channelName: String,
+    onCloseToWebView: () -> Unit,
+    onPrevChannel: () -> Unit,
+    onNextChannel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var activeResolutionLabel by remember(session) {
+        mutableStateOf(
+            if (session.defaultHighestQuality) "Highest" else session.primaryStream.displayLabel
+        )
+    }
+
+    var hudVisible by remember { mutableStateOf(true) }
+    var qualityMenuVisible by remember { mutableStateOf(false) }
+    var hudInteractionTick by remember { mutableLongStateOf(0L) }
+    var seekBadgeText by remember { mutableStateOf<String?>(null) }
+    var seekAccumulatorSec by remember { mutableIntStateOf(0) }
+    var seekLastTick by remember { mutableLongStateOf(0L) }
+
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    val speeds = remember { listOf(0.5f, 1f, 1.25f, 1.5f, 2f) }
+
+    var selectedQuality by remember(session) {
+        mutableStateOf<QualityOption>(
+            if (session.defaultHighestQuality) {
+                QualityOption.AutoHighest
+            } else {
+                QualityOption.DirectVariant(session.primaryStream)
+            }
+        )
+    }
+    var availableAdaptiveTracks by remember(session) { mutableStateOf<List<QualityOption.AdaptiveTrack>>(emptyList()) }
+    var currentTracksSnapshot by remember(session) { mutableStateOf<Tracks?>(null) }
+
+    val qualityOptions = remember(availableAdaptiveTracks, session.variantStreams) {
+        buildList {
+            add(QualityOption.AutoHighest)
+            if (availableAdaptiveTracks.isNotEmpty()) {
+                addAll(availableAdaptiveTracks.sortedByDescending { it.height * 10000L + it.bitrate })
+            }
+            if (session.variantStreams.size > 1 || availableAdaptiveTracks.isEmpty()) {
+                session.variantStreams
+                    .filter { !it.isAdaptive || availableAdaptiveTracks.isEmpty() }
+                    .forEach { stream -> add(QualityOption.DirectVariant(stream)) }
+            }
+        }
+    }
+
+    val trackSelector = remember {
+        DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setForceHighestSupportedBitrate(true)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .build()
+        }
+    }
+
+    val httpFactory = remember(session.primaryStream.headers) {
+        val headers = session.primaryStream.headers
+        val userAgent = headers["User-Agent"] ?: DEFAULT_DESKTOP_UA
+        DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .apply {
+                if (headers.isNotEmpty()) {
+                    setDefaultRequestProperties(headers)
+                }
+            }
+    }
+
+    val exoPlayer = remember(session) {
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                playWhenReady = true
+                setMediaItem(MediaItem.fromUri(session.primaryStream.url))
+                prepare()
+            }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    errorMessage = null
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracksSnapshot = tracks
+                val extracted = extractAdaptiveVideoTracks(tracks)
+                if (extracted.isNotEmpty()) {
+                    availableAdaptiveTracks = extracted
+                }
+                val selectedFormat = extracted.firstOrNull { track ->
+                    val group = tracks.groups.getOrNull(track.groupIndex)
+                    group?.isTrackSelected(track.trackIndex) == true
+                }
+                if (selectedFormat != null) {
+                    activeResolutionLabel = selectedFormat.label
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                errorMessage = error.localizedMessage ?: "Stream playback failed (${error.errorCodeName})"
+                hudVisible = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Periodic playback position poll
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val d = exoPlayer.duration
+            if (d > 0) durationMs = d
+            delay(400L)
+        }
+    }
+
+    // Auto-hide HUD after 4.5s of inactivity
+    LaunchedEffect(hudVisible, qualityMenuVisible, hudInteractionTick, isPlaying) {
+        if (hudVisible && !qualityMenuVisible && isPlaying && errorMessage == null) {
+            delay(4500L)
+            hudVisible = false
+        }
+    }
+
+    // Auto-clear seek badge
+    LaunchedEffect(seekLastTick) {
+        if (seekBadgeText != null) {
+            delay(1100L)
+            seekBadgeText = null
+            seekAccumulatorSec = 0
+        }
+    }
+
+    val playPauseFocus = remember { FocusRequester() }
+    val qualityListFocus = remember { FocusRequester() }
+    val containerFocus = remember { FocusRequester() }
+
+    LaunchedEffect(hudVisible, qualityMenuVisible) {
+        if (qualityMenuVisible) {
+            runCatching { qualityListFocus.requestFocus() }
+        } else if (hudVisible) {
+            runCatching { playPauseFocus.requestFocus() }
+        } else {
+            runCatching { containerFocus.requestFocus() }
+        }
+    }
+
+    fun applyQuality(option: QualityOption) {
+        selectedQuality = option
+        when (option) {
+            is QualityOption.AutoHighest -> {
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setForceHighestSupportedBitrate(true)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
+                    .build()
+                activeResolutionLabel = "Highest"
+            }
+
+            is QualityOption.AdaptiveTrack -> {
+                val tracks = currentTracksSnapshot ?: exoPlayer.currentTracks
+                val group = tracks.groups.getOrNull(option.groupIndex)
+                if (group != null) {
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setForceHighestSupportedBitrate(false)
+                        .setOverrideForType(
+                            TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
+                        )
+                        .build()
+                    activeResolutionLabel = option.label
+                }
+            }
+
+            is QualityOption.DirectVariant -> {
+                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val resumePlay = exoPlayer.playWhenReady
+                trackSelector.parameters = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setForceHighestSupportedBitrate(true)
+                    .build()
+                exoPlayer.setMediaItem(MediaItem.fromUri(option.stream.url), resumePos)
+                exoPlayer.playWhenReady = resumePlay
+                exoPlayer.prepare()
+                activeResolutionLabel = option.label
+            }
+        }
+    }
+
+    fun performRelativeSeek(deltaSec: Int) {
+        val target = (exoPlayer.currentPosition + deltaSec * 1000L).coerceAtLeast(0L)
+        val clamped = if (durationMs > 0) target.coerceAtMost(durationMs) else target
+        exoPlayer.seekTo(clamped)
+        currentPosMs = clamped
+        seekAccumulatorSec += deltaSec
+        seekBadgeText = if (seekAccumulatorSec >= 0) "+${seekAccumulatorSec}s" else "${seekAccumulatorSec}s"
+        seekLastTick = System.currentTimeMillis()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(containerFocus)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val code = event.nativeKeyEvent.keyCode
+
+                if (code == KeyEvent.KEYCODE_BACK) {
+                    when {
+                        qualityMenuVisible -> {
+                            qualityMenuVisible = false
+                            hudInteractionTick = System.currentTimeMillis()
+                            true
+                        }
+                        hudVisible -> {
+                            hudVisible = false
+                            true
+                        }
+                        else -> {
+                            onCloseToWebView()
+                            true
+                        }
+                    }
+                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    hudVisible = true
+                    hudInteractionTick = System.currentTimeMillis()
+                    true
+                } else if (!hudVisible && !qualityMenuVisible) {
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            performRelativeSeek(-10)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            performRelativeSeek(10)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            hudVisible = true
+                            hudInteractionTick = System.currentTimeMillis()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+                            hudVisible = true
+                            hudInteractionTick = System.currentTimeMillis()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    hudInteractionTick = System.currentTimeMillis()
+                    false
+                }
+            }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    keepScreenOn = true
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isBuffering && errorMessage == null) {
+            CircularProgressIndicator(
+                color = TvColors.AccentCyan,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(56.dp)
+            )
+        }
+
+        // Seek feedback badge
+        AnimatedVisibility(
+            visible = seekBadgeText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(1.5.dp, TvColors.AccentCyan, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 28.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = seekBadgeText ?: "",
+                    color = TvColors.TextPrimary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Error overlay
+        errorMessage?.let { err ->
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.94f))
+                    .border(1.5.dp, TvColors.AccentDanger, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Native Player Error",
+                    color = TvColors.AccentDanger,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = err,
+                    color = TvColors.TextSecondary,
+                    fontSize = 14.sp
+                )
+                TvFocusableButton(
+                    text = "Play in WebView Instead",
+                    onClick = onCloseToWebView
+                )
+            }
+        }
+
+        // Player OSD / HUD
+        AnimatedVisibility(
+            visible = hudVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top gradient bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 36.dp, vertical = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = channelName,
+                            color = TvColors.AccentCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = session.title.ifBlank { "Playing Video" },
+                            color = TvColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(TvColors.AccentAmber.copy(alpha = 0.18f))
+                                .border(1.dp, TvColors.AccentAmber, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = activeResolutionLabel,
+                                color = TvColors.AccentAmber,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        TvFocusableButton(
+                            text = "Back to Browser",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            onClick = onCloseToWebView
+                        )
+                    }
+                }
+
+                // Bottom controls + progress
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.92f))
+                            )
+                        )
+                        .padding(horizontal = 36.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Progress bar & timestamps
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val progress = if (durationMs > 0) {
+                            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = TvColors.AccentCyan,
+                            trackColor = Color.White.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatDuration(currentPosMs),
+                                color = TvColors.TextPrimary,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = if (durationMs > 0) formatDuration(durationMs) else "LIVE",
+                                color = TvColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+
+                    // Control buttons row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous Channel",
+                                onClick = onPrevChannel
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Replay10,
+                                contentDescription = "Rewind 10s",
+                                onClick = { performRelativeSeek(-10) }
+                            )
+                            TvFocusableIconButton(
+                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                modifier = Modifier.focusRequester(playPauseFocus),
+                                highlighted = true
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Forward10,
+                                contentDescription = "Forward 10s",
+                                onClick = { performRelativeSeek(10) }
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = "Next Channel",
+                                onClick = onNextChannel
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TvFocusableButton(
+                                text = "${playbackSpeed}x",
+                                icon = Icons.Rounded.Speed,
+                                onClick = {
+                                    val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                    playbackSpeed = speeds[nextIdx]
+                                    exoPlayer.setPlaybackSpeed(playbackSpeed)
+                                }
+                            )
+
+                            TvFocusableButton(
+                                text = "Quality: ${selectedQuality.label}",
+                                icon = Icons.Rounded.HighQuality,
+                                highlighted = true,
+                                onClick = { qualityMenuVisible = !qualityMenuVisible }
+                            )
+
+                            TvFocusableButton(
+                                text = "WebView",
+                                icon = Icons.Rounded.Web,
+                                onClick = onCloseToWebView
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right-side D-pad Quality Picker Panel
+        AnimatedVisibility(
+            visible = qualityMenuVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(340.dp)
+                    .background(TvColors.Surface.copy(alpha = 0.96f))
+                    .border(1.5.dp, TvColors.BorderSubtle)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Video Quality",
+                    color = TvColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Highest quality is selected automatically. Pick a resolution with D-pad:",
+                    color = TvColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(qualityListFocus),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(qualityOptions, key = { it.key }) { option ->
+                        val isSelected = selectedQuality.key == option.key
+                        TvFocusableRow(
+                            selected = isSelected,
+                            onClick = {
+                                applyQuality(option)
+                                qualityMenuVisible = false
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.label,
+                                        color = if (isSelected) TvColors.AccentCyan else TvColors.TextPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    val sub = when (option) {
+                                        is QualityOption.AutoHighest -> "Forces maximum available bitrate"
+                                        is QualityOption.AdaptiveTrack -> "${option.width}x${option.height} • ${option.bitrate / 1000} kbps"
+                                        is QualityOption.DirectVariant -> if (option.stream.isAdaptive) "Adaptive stream" else "Direct MP4 stream"
+                                    }
+                                    Text(
+                                        text = sub,
+                                        color = TvColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = TvColors.AccentCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                TvFocusableButton(
+                    text = "Close",
+                    onClick = { qualityMenuVisible = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+private fun extractAdaptiveVideoTracks(tracks: Tracks): List<QualityOption.AdaptiveTrack> {
+    val result = ArrayList<QualityOption.AdaptiveTrack>()
+    val seenKeys = HashSet<String>()
+    for ((gIdx, group) in tracks.groups.withIndex()) {
+        if (group.type != C.TRACK_TYPE_VIDEO) continue
+        for (tIdx in 0 until group.length) {
+            if (!group.isTrackSupported(tIdx)) continue
+            val fmt = group.getTrackFormat(tIdx)
+            val height = fmt.height.coerceAtLeast(0)
+            val width = fmt.width.coerceAtLeast(0)
+            val bitrate = fmt.bitrate.coerceAtLeast(0)
+            if (height <= 0 && bitrate <= 0) continue
+
+            val label = when {
+                height >= 2160 -> "${height}p 4K"
+                height >= 1440 -> "${height}p QHD"
+                height >= 1080 -> "${height}p HD"
+                height > 0 -> "${height}p"
+                else -> "${bitrate / 1000} kbps"
+            }
+            val dedup = "${height}_${bitrate / 100_000}"
+            if (seenKeys.add(dedup)) {
+                result.add(
+                    QualityOption.AdaptiveTrack(
+                        groupIndex = gIdx,
+                        trackIndex = tIdx,
+                        width = width,
+                        height = height,
+                        bitrate = bitrate,
+                        label = label
+                    )
+                )
+            }
+        }
+    }
+    return result
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0) {
+        String.format("%d:%02d:%02d", h, m, s)
+    } else {
+        String.format("%02d:%02d", m, s)
+    }
+}
+
+private const val DEFAULT_DESKTOP_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

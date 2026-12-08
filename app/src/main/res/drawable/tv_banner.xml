@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="320"
+                android:endY="180"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item
+                    android:color="#FF0A0D12"
+                    android:offset="0" />
+                <item
+                    android:color="#FF121A26"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FF09141C"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle cyan accent bar -->
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M24,144h272v3h-272z"
+        android:fillAlpha="0.35" />
+
+    <!-- Stylized TV Screen / Play icon -->
+    <path
+        android:fillColor="#FF141E2B"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="3.5"
+        android:pathData="M48,46 L124,46 A12,12 0 0,1 136,58 L136,110 A12,12 0 0,1 124,122 L48,122 A12,12 0 0,1 36,110 L36,58 A12,12 0 0,1 48,46 Z" />
+
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M78,68 L104,84 L78,100 Z" />
+
+    <!-- Minimal geometric wordmark bars -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M156,64 L196,64 L196,72 L180,72 L180,104 L172,104 L172,72 L156,72 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M204,64 L212,64 L212,92 A8,8 0 0,0 228,92 L228,64 L236,64 L236,92 A16,16 0 0,1 204,92 Z" />
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M248,64 L286,64 L286,72 L271,72 L271,104 L263,104 L263,72 L248,72 Z" />
+    <path
+        android:fillColor="#FFFFB300"
+        android:pathData="M156,112 L210,112 L210,118 L156,118 Z" />
+</vector>

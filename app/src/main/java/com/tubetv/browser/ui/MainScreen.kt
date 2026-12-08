@@ -1,0 +1,288 @@
+package com.tubetv.browser.ui
+
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tubetv.browser.browser.VirtualCursorOverlay
+import com.tubetv.browser.player.NativeVideoPlayer
+import com.tubetv.browser.ui.theme.TvColors
+
+@Composable
+fun MainScreen(viewModel: BrowserViewModel) {
+    val channels by viewModel.channels.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val customRules by viewModel.customRules.collectAsStateWithLifecycle()
+    val isFilterBusy by viewModel.isFilterBusy.collectAsStateWithLifecycle()
+    val adBlockStats by viewModel.adBlockStats.collectAsStateWithLifecycle()
+    val webState by viewModel.webUiState.collectAsStateWithLifecycle()
+    val detectedStreams by viewModel.detectedStreams.collectAsStateWithLifecycle()
+    val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
+
+    val activeChannel by viewModel.activeChannel.collectAsStateWithLifecycle()
+    val drawerOpen by viewModel.channelDrawerOpen.collectAsStateWithLifecycle()
+    val topBarVisible by viewModel.topBarVisible.collectAsStateWithLifecycle()
+    val cursorModeEnabled by viewModel.cursorModeEnabled.collectAsStateWithLifecycle()
+    val activeModal by viewModel.activeModal.collectAsStateWithLifecycle()
+    val playerSession by viewModel.playerSession.collectAsStateWithLifecycle()
+    val channelBanner by viewModel.channelBanner.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+
+    val effectiveAdBlock = settings.adBlockGlobalEnabled && (activeChannel?.adBlockEnabled ?: true)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Background)
+            .onSizeChanged { size ->
+                viewModel.cursorController.updateViewport(size.width, size.height)
+            }
+    ) {
+        // 1. Hardware-accelerated WebView surface
+        AndroidView(
+            factory = { viewModel.getOrCreateWebView() },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 2. WebView fullscreen HTML5 custom view fallback (when user picks WebView player)
+        val customView = webState.customFullscreenView
+        if (customView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        (customView.parent as? ViewGroup)?.removeView(customView)
+                        addView(
+                            customView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            )
+        }
+
+        // 3. Smooth D-pad virtual cursor overlay
+        val showCursor = cursorModeEnabled &&
+            playerSession == null &&
+            customView == null &&
+            !drawerOpen &&
+            !topBarVisible &&
+            activeModal == ActiveModal.None
+        VirtualCursorOverlay(
+            cursorState = cursorState,
+            visible = showCursor
+        )
+
+        // 4. Auto-hiding TV Top Bar
+        TopBar(
+            visible = topBarVisible && playerSession == null,
+            activeChannel = activeChannel,
+            webState = webState,
+            detectedStreams = detectedStreams,
+            adBlockStats = adBlockStats,
+            adBlockEnabled = effectiveAdBlock,
+            cursorModeEnabled = cursorModeEnabled,
+            onOpenChannels = { viewModel.toggleChannelDrawer(true) },
+            onBack = { viewModel.webViewController.goBack() },
+            onForward = { viewModel.webViewController.goForward() },
+            onReload = { viewModel.webViewController.reload() },
+            onOpenUrlInput = { viewModel.openModal(ActiveModal.UrlInput) },
+            onPlayStream = { viewModel.openStreamInNativePlayer() },
+            onToggleCursorMode = { viewModel.toggleCursorMode() },
+            onOpenAdBlock = { viewModel.openModal(ActiveModal.AdBlock) },
+            onOpenSettings = { viewModel.openModal(ActiveModal.Settings) },
+            onAnyFocusOrInteraction = { viewModel.touchTopBar() },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        // 5. Left TV Channel Drawer
+        ChannelDrawer(
+            visible = drawerOpen && playerSession == null,
+            channels = channels,
+            activeChannelId = activeChannel?.id,
+            onSelectChannel = { viewModel.selectChannel(it) },
+            onAddChannel = { viewModel.openModal(ActiveModal.ChannelEditor(null)) },
+            onImportChannels = { viewModel.openModal(ActiveModal.ImportChannels) },
+            onEditChannel = { viewModel.openModal(ActiveModal.ChannelEditor(it)) },
+            onDeleteChannel = { viewModel.deleteChannel(it.id) },
+            onMoveChannel = { from, to -> viewModel.moveChannel(from, to) },
+            onClose = { viewModel.toggleChannelDrawer(false) }
+        )
+
+        // 6. Channel Zap Banner OSD (top-right)
+        AnimatedVisibility(
+            visible = channelBanner != null && playerSession == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 82.dp, end = 32.dp)
+        ) {
+            channelBanner?.let { banner ->
+                val accent = Color(banner.channel.accentColorHex)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TvColors.Surface.copy(alpha = 0.94f))
+                        .border(1.5.dp, accent, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accent.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = String.format("%02d", banner.channelNumber),
+                            color = accent,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = banner.channel.name,
+                            color = TvColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${banner.channel.category} • CH+/CH- to zap",
+                            color = TvColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Fullscreen Highest-Quality Native Video Player
+        playerSession?.let { session ->
+            NativeVideoPlayer(
+                session = session,
+                channelName = activeChannel?.name ?: "TubeTV",
+                onCloseToWebView = { viewModel.closeNativePlayer() },
+                onPrevChannel = { viewModel.zapPrevChannel() },
+                onNextChannel = { viewModel.zapNextChannel() }
+            )
+        }
+
+        // 8. Modals
+        when (val modal = activeModal) {
+            ActiveModal.None -> Unit
+            ActiveModal.UrlInput -> {
+                UrlInputDialog(
+                    initialUrl = webState.url,
+                    onNavigate = { viewModel.loadCustomUrl(it) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+            ActiveModal.AdBlock -> {
+                AdBlockDialog(
+                    adBlockGlobalEnabled = settings.adBlockGlobalEnabled,
+                    stats = adBlockStats,
+                    subscriptions = subscriptions,
+                    customRules = customRules,
+                    isBusy = isFilterBusy,
+                    onToggleGlobal = { enabled ->
+                        viewModel.updateSettings { it.copy(adBlockGlobalEnabled = enabled) }
+                    },
+                    onToggleSubscription = { id, enabled ->
+                        viewModel.toggleFilterSubscription(id, enabled)
+                    },
+                    onAddSubscription = { name, url ->
+                        viewModel.addFilterSubscription(name, url)
+                    },
+                    onRefreshSubscription = { id ->
+                        viewModel.refreshFilterSubscription(id)
+                    },
+                    onRefreshAll = { viewModel.refreshAllFilters() },
+                    onRemoveSubscription = { id -> viewModel.removeFilterSubscription(id) },
+                    onAddCustomRule = { rule -> viewModel.addCustomAdRule(rule) },
+                    onRemoveCustomRule = { rule -> viewModel.removeCustomAdRule(rule) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+            ActiveModal.Settings -> {
+                SettingsDialog(
+                    settings = settings,
+                    onUpdateSettings = { viewModel.updateSettings(it) },
+                    onClearDataNow = { viewModel.clearPrivateDataNow() },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+            is ActiveModal.ChannelEditor -> {
+                ChannelEditorDialog(
+                    existing = modal.existing,
+                    onSave = { ch, isNew -> viewModel.saveChannel(ch, isNew) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+            ActiveModal.ImportChannels -> {
+                ImportChannelsDialog(
+                    onImport = { text, replace -> viewModel.importChannelsFromText(text, replace) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+        }
+
+        // 9. Lightweight Toast Banner
+        AnimatedVisibility(
+            visible = toastMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 32.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.95f))
+                    .border(1.dp, TvColors.AccentCyan.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = toastMessage ?: "",
+                    color = TvColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
