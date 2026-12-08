@@ -1,0 +1,560 @@
+package com.tubetv.browser.browser
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.tubetv.browser.BuildConfig
+import com.tubetv.browser.adblock.AdBlockEngine
+import com.tubetv.browser.player.StreamCollection
+import com.tubetv.browser.player.VideoQualityParser
+import com.tubetv.browser.player.VideoStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
+import org.mozilla.geckoview.WebRequestError
+
+data class GeckoUiState(
+    val url: String = "",
+    val title: String = "",
+    val progress: Int = 0,
+    val isLoading: Boolean = false,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isFullscreen: Boolean = false,
+    val scrollY: Int = 0,
+    val uBlockReady: Boolean = false
+)
+
+private data class PendingUBlockSync(
+    val enabled: Boolean,
+    val stockKeys: List<String>,
+    val externalUrls: List<String>,
+    val customRules: String
+)
+
+/**
+ * Manages the Mozilla GeckoView runtime, GeckoSession, bundled uBlock Origin extension
+ * (native messaging bridge), and the TubeTV stream-detector helper extension.
+ */
+class TubeGeckoController(
+    private val context: Context,
+    private val adBlockEngine: AdBlockEngine,
+    private val onAutoPlayStream: (List<VideoStream>, String) -> Unit
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val streamCollection = StreamCollection()
+
+    private val _uiState = MutableStateFlow(GeckoUiState())
+    val uiState: StateFlow<GeckoUiState> = _uiState.asStateFlow()
+
+    private val _detectedStreams = MutableStateFlow<List<VideoStream>>(emptyList())
+    val detectedStreams: StateFlow<List<VideoStream>> = _detectedStreams.asStateFlow()
+
+    private val _uBlockBlockedStats = MutableStateFlow(0 to 0) // (sessionTotal, pageBlocked)
+    val uBlockBlockedStats: StateFlow<Pair<Int, Int>> = _uBlockBlockedStats.asStateFlow()
+
+    private var geckoView: GeckoView? = null
+    private var geckoSession: GeckoSession? = null
+
+    private var uBlockExt: WebExtension? = null
+    private var uBlockPort: WebExtension.Port? = null
+    private var helperPort: WebExtension.Port? = null
+
+    private var desiredDesktopMode: Boolean = true
+    private var desiredAdBlockEnabled: Boolean = true
+    private var desiredAutoNativePlayer: Boolean = true
+    private var pendingSync: PendingUBlockSync? = null
+    private var nextCmdId = 1
+    private var lastAutoLaunchedUrl: String? = null
+    private var lastAutoLaunchAtMs: Long = 0L
+
+    private val runtime: GeckoRuntime by lazy {
+        getOrCreateRuntime(context)
+    }
+
+    private val uBlockMessageDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            uBlockPort = port
+            port.setDelegate(object : WebExtension.PortDelegate {
+                override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                    val obj = message as? JSONObject ?: return
+                    val event = obj.optString("event")
+                    if (event == "ready") {
+                        _uiState.value = _uiState.value.copy(uBlockReady = true)
+                        pendingSync?.let { sync ->
+                            sendSyncToPort(port, sync)
+                        }
+                    } else if (event == "stats") {
+                        val total = obj.optInt("blockedTotal", 0)
+                        val page = obj.optInt("pageBlocked", 0)
+                        _uBlockBlockedStats.value = total to page
+                    } else if (obj.optBoolean("ok", false)) {
+                        val res = obj.optJSONObject("result")
+                        if (res != null && res.has("blockedTotal")) {
+                            _uBlockBlockedStats.value =
+                                res.optInt("blockedTotal", 0) to res.optInt("pageBlocked", 0)
+                        }
+                    }
+                }
+
+                override fun onDisconnect(p: WebExtension.Port) {
+                    if (uBlockPort === p) {
+                        uBlockPort = null
+                        _uiState.value = _uiState.value.copy(uBlockReady = false)
+                    }
+                }
+            })
+        }
+    }
+
+    private val helperMessageDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            helperPort = port
+            port.setDelegate(object : WebExtension.PortDelegate {
+                override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                    val obj = message as? JSONObject ?: return
+                    if (obj.optString("type") == "streamFound") {
+                        handleStreamFound(
+                            url = obj.optString("url"),
+                            label = obj.optString("label"),
+                            title = obj.optString("title"),
+                            isPlay = obj.optBoolean("isPlay", false)
+                        )
+                    }
+                }
+
+                override fun onDisconnect(p: WebExtension.Port) {
+                    if (helperPort === p) helperPort = null
+                }
+            })
+        }
+    }
+
+    init {
+        ensureExtensionsInstalled()
+    }
+
+    fun getOrCreateGeckoView(): GeckoView {
+        geckoView?.let { return it }
+
+        val view = GeckoView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            coverUntilFirstPaint(0xFF0A0D12.toInt())
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        val session = getOrCreateSession()
+        view.setSession(session)
+        geckoView = view
+        return view
+    }
+
+    fun getOrCreateSession(): GeckoSession {
+        geckoSession?.let { return it }
+        val session = createSession()
+        geckoSession = session
+        return session
+    }
+
+    private fun createSession(): GeckoSession {
+        val settings = GeckoSessionSettings.Builder()
+            .userAgentMode(
+                if (desiredDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (desiredDesktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            )
+            .useTrackingProtection(true)
+            .suspendMediaWhenInactive(true)
+            .build()
+
+        return GeckoSession(settings).apply {
+            setNavigationDelegate(navigationDelegate)
+            setProgressDelegate(progressDelegate)
+            setContentDelegate(contentDelegate)
+            setPermissionDelegate(permissionDelegate)
+            setScrollDelegate(scrollDelegate)
+            open(runtime)
+            runtime.webExtensionController.setTabActive(this, true)
+        }
+    }
+
+    private fun ensureExtensionsInstalled() {
+        val controller = runtime.webExtensionController
+        controller.ensureBuiltIn("resource://android/assets/extensions/ublock/", UBLOCK_EXT_ID)
+            .accept({ ext ->
+                if (ext == null) return@accept
+                uBlockExt = ext
+                ext.setMessageDelegate(uBlockMessageDelegate, UBLOCK_NATIVE_APP)
+                setUBlockExtensionEnabled(desiredAdBlockEnabled)
+            }, { err ->
+                Log.e(TAG, "Failed to load uBlock Origin extension", err)
+            })
+
+        controller.ensureBuiltIn("resource://android/assets/extensions/tubetv-helper/", HELPER_EXT_ID)
+            .accept({ ext ->
+                ext?.setMessageDelegate(helperMessageDelegate, HELPER_NATIVE_APP)
+            }, { err ->
+                Log.e(TAG, "Failed to load TubeTV helper extension", err)
+            })
+    }
+
+    fun applyChannelOptions(
+        desktopMode: Boolean,
+        adBlockEnabled: Boolean,
+        autoNativePlayer: Boolean
+    ) {
+        desiredDesktopMode = desktopMode
+        desiredAdBlockEnabled = adBlockEnabled
+        desiredAutoNativePlayer = autoNativePlayer
+
+        geckoSession?.settings?.let { st ->
+            val ua = if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            val vp = if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            if (st.userAgentMode != ua) st.setUserAgentMode(ua)
+            if (st.viewportMode != vp) st.setViewportMode(vp)
+        }
+        setUBlockExtensionEnabled(adBlockEnabled)
+    }
+
+    fun syncUBlockConfig(
+        enabled: Boolean,
+        stockKeys: List<String>,
+        externalUrls: List<String>,
+        customRules: String
+    ) {
+        desiredAdBlockEnabled = enabled
+        val sync = PendingUBlockSync(enabled, stockKeys, externalUrls, customRules)
+        pendingSync = sync
+        setUBlockExtensionEnabled(enabled)
+        uBlockPort?.let { port ->
+            if (_uiState.value.uBlockReady) {
+                sendSyncToPort(port, sync)
+            }
+        }
+    }
+
+    fun triggerUBlockUpdate() {
+        uBlockPort?.postMessage(
+            JSONObject()
+                .put("id", nextCmdId++)
+                .put("cmd", "updateLists")
+        )
+    }
+
+    private fun setUBlockExtensionEnabled(enabled: Boolean) {
+        val ext = uBlockExt ?: return
+        val controller = runtime.webExtensionController
+        val res = if (enabled) {
+            controller.enable(ext, WebExtensionController.EnableSource.USER)
+        } else {
+            controller.disable(ext, WebExtensionController.EnableSource.USER)
+        }
+        res.accept({ updated ->
+            if (updated != null) {
+                uBlockExt = updated
+                updated.setMessageDelegate(uBlockMessageDelegate, UBLOCK_NATIVE_APP)
+            }
+        }, { err ->
+            Log.e(TAG, "Failed toggling uBlock Origin", err)
+        })
+    }
+
+    private fun sendSyncToPort(port: WebExtension.Port, sync: PendingUBlockSync) {
+        val msg = JSONObject().apply {
+            put("id", nextCmdId++)
+            put("cmd", "syncConfig")
+            put("enabled", sync.enabled)
+            put("stockKeys", JSONArray(sync.stockKeys))
+            put("externalUrls", JSONArray(sync.externalUrls))
+            put("customRules", sync.customRules)
+        }
+        port.postMessage(msg)
+    }
+
+    fun loadUrl(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return
+        streamCollection.clear()
+        _detectedStreams.value = emptyList()
+        lastAutoLaunchedUrl = null
+        getOrCreateSession().loadUri(url)
+    }
+
+    fun reload() {
+        geckoSession?.reload()
+    }
+
+    fun goBack(): Boolean {
+        return if (_uiState.value.canGoBack) {
+            geckoSession?.goBack()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun goForward(): Boolean {
+        return if (_uiState.value.canGoForward) {
+            geckoSession?.goForward()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun exitFullScreen() {
+        geckoSession?.exitFullScreen()
+    }
+
+    fun pauseMediaInPage() {
+        helperPort?.postMessage(JSONObject().put("cmd", "pauseMedia"))
+    }
+
+    fun clearPrivateData() {
+        mainHandler.post {
+            runtime.storageController.clearData(StorageController.ClearFlags.ALL)
+        }
+    }
+
+    fun destroy() {
+        mainHandler.post {
+            geckoView?.releaseSession()
+            geckoSession?.close()
+            geckoSession = null
+            geckoView = null
+        }
+    }
+
+    private fun handleStreamFound(url: String, label: String, title: String, isPlay: Boolean) {
+        val pageUrl = _uiState.value.url
+        val headers = LinkedHashMap<String, String>().apply {
+            put("User-Agent", DESKTOP_UA)
+            if (pageUrl.startsWith("http")) put("Referer", pageUrl)
+        }
+        val stream = VideoQualityParser.inspectDomStream(
+            url = url,
+            rawLabel = label,
+            title = title,
+            headers = headers
+        ) ?: return
+
+        val sorted = streamCollection.add(stream)
+        mainHandler.post {
+            _detectedStreams.value = sorted
+            if (isPlay && desiredAutoNativePlayer) {
+                val now = System.currentTimeMillis()
+                val best = sorted.firstOrNull() ?: return@post
+                if (best.url != lastAutoLaunchedUrl || (now - lastAutoLaunchAtMs) > 2500L) {
+                    lastAutoLaunchedUrl = best.url
+                    lastAutoLaunchAtMs = now
+                    pauseMediaInPage()
+                    onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
+                }
+            }
+        }
+    }
+
+    private val navigationDelegate = object : GeckoSession.NavigationDelegate {
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            perms: MutableList<ContentPermission>,
+            hasUserGesture: Boolean
+        ) {
+            _uiState.value = _uiState.value.copy(url = url ?: _uiState.value.url)
+        }
+
+        override fun onCanGoBack(session: GeckoSession, value: Boolean) {
+            _uiState.value = _uiState.value.copy(canGoBack = value)
+        }
+
+        override fun onCanGoForward(session: GeckoSession, value: Boolean) {
+            _uiState.value = _uiState.value.copy(canGoForward = value)
+        }
+
+        override fun onLoadRequest(session: GeckoSession, request: LoadRequest): GeckoResult<AllowOrDeny>? {
+            val uri = request.uri
+            val lower = uri.lowercase()
+            val allowedScheme = lower.startsWith("http://") ||
+                lower.startsWith("https://") ||
+                lower.startsWith("about:") ||
+                lower.startsWith("blob:") ||
+                lower.startsWith("data:") ||
+                lower.startsWith("moz-extension:")
+
+            if (!allowedScheme) {
+                adBlockEngine.recordManualBlock()
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                if (request.hasUserGesture && !adBlockEngine.isPopupOrRedirectBlocked(uri, _uiState.value.url)) {
+                    mainHandler.post { session.loadUri(uri) }
+                } else {
+                    adBlockEngine.recordManualBlock()
+                }
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        }
+
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+            adBlockEngine.recordManualBlock()
+            return null
+        }
+
+        override fun onLoadError(
+            session: GeckoSession,
+            uri: String?,
+            error: WebRequestError
+        ): GeckoResult<String>? {
+            return null
+        }
+    }
+
+    private val progressDelegate = object : GeckoSession.ProgressDelegate {
+        override fun onPageStart(session: GeckoSession, url: String) {
+            streamCollection.clear()
+            _detectedStreams.value = emptyList()
+            lastAutoLaunchedUrl = null
+            _uiState.value = _uiState.value.copy(
+                url = url,
+                isLoading = true,
+                progress = 10
+            )
+        }
+
+        override fun onProgressChange(session: GeckoSession, progress: Int) {
+            _uiState.value = _uiState.value.copy(
+                progress = progress,
+                isLoading = progress in 1..99
+            )
+        }
+
+        override fun onPageStop(session: GeckoSession, success: Boolean) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                progress = 100
+            )
+        }
+    }
+
+    private val contentDelegate = object : GeckoSession.ContentDelegate {
+        override fun onTitleChange(session: GeckoSession, title: String?) {
+            if (!title.isNullOrBlank()) {
+                _uiState.value = _uiState.value.copy(title = title)
+            }
+        }
+
+        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+            _uiState.value = _uiState.value.copy(isFullscreen = fullScreen)
+        }
+
+        override fun onCrash(session: GeckoSession) {
+            recreateSession()
+        }
+
+        override fun onKill(session: GeckoSession) {
+            recreateSession()
+        }
+
+        override fun onCloseRequest(session: GeckoSession) {
+            if (_uiState.value.canGoBack) session.goBack()
+        }
+    }
+
+    private val permissionDelegate = object : PermissionDelegate {
+        override fun onContentPermissionRequest(
+            session: GeckoSession,
+            perm: ContentPermission
+        ): GeckoResult<Int>? {
+            val allow = when (perm.permission) {
+                PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
+                PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
+                PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+                PermissionDelegate.PERMISSION_STORAGE_ACCESS -> true
+                else -> false
+            }
+            return GeckoResult.fromValue(
+                if (allow) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY
+            )
+        }
+    }
+
+    private val scrollDelegate = object : GeckoSession.ScrollDelegate {
+        override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+            _uiState.value = _uiState.value.copy(scrollY = scrollY)
+        }
+    }
+
+    private fun recreateSession() {
+        val lastUrl = _uiState.value.url
+        geckoView?.releaseSession()
+        geckoSession?.close()
+        val fresh = createSession()
+        geckoSession = fresh
+        geckoView?.setSession(fresh)
+        if (lastUrl.startsWith("http")) {
+            fresh.loadUri(lastUrl)
+        }
+    }
+
+    companion object {
+        private const val TAG = "TubeGecko"
+        private const val UBLOCK_EXT_ID = "uBlock0@raymondhill.net"
+        private const val HELPER_EXT_ID = "tubetv-helper@tubetv.browser"
+        private const val UBLOCK_NATIVE_APP = "tubetv_ublock"
+        private const val HELPER_NATIVE_APP = "tubetv_helper"
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
+
+        @Volatile
+        private var sharedRuntime: GeckoRuntime? = null
+
+        private fun getOrCreateRuntime(context: Context): GeckoRuntime {
+            sharedRuntime?.let { return it }
+            return synchronized(this) {
+                sharedRuntime ?: GeckoRuntime.create(
+                    context.applicationContext,
+                    GeckoRuntimeSettings.Builder()
+                        .screenSizeOverride(3840, 2160)
+                        .doubleTapZoomingEnabled(false)
+                        .inputAutoZoomEnabled(false)
+                        .loginAutofillEnabled(false)
+                        .automaticFontSizeAdjustment(false)
+                        .webManifest(false)
+                        .consoleOutput(BuildConfig.DEBUG)
+                        .build()
+                ).also { sharedRuntime = it }
+            }
+        }
+    }
+}

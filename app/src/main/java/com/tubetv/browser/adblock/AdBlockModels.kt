@@ -1,7 +1,7 @@
 package com.tubetv.browser.adblock
 
 /**
- * Represents a filter list subscription (bundled, preset remote, or user-added URL).
+ * Represents a filter list subscription (bundled, uBlock Origin built-in preset, or user-added URL).
  */
 data class FilterListSubscription(
     val id: String,
@@ -11,7 +11,8 @@ data class FilterListSubscription(
     val isEnabled: Boolean = true,
     val ruleCount: Int = 0,
     val lastUpdatedMs: Long = 0L,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val uBlockKey: String? = null
 )
 
 /**

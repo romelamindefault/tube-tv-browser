@@ -1,7 +1,5 @@
 package com.tubetv.browser.ui
 
-import android.view.ViewGroup
-import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,35 +65,13 @@ fun MainScreen(viewModel: BrowserViewModel) {
                 viewModel.cursorController.updateViewport(size.width, size.height)
             }
     ) {
-        // 1. Hardware-accelerated WebView surface
+        // 1. Mozilla GeckoView engine surface
         AndroidView(
-            factory = { viewModel.getOrCreateWebView() },
+            factory = { viewModel.getOrCreateGeckoView() },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. WebView fullscreen HTML5 custom view fallback (when user picks WebView player)
-        val customView = webState.customFullscreenView
-        if (!isHomeScreen && customView != null) {
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        (customView.parent as? ViewGroup)?.removeView(customView)
-                        addView(
-                            customView,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            )
-        }
-
-        // 3. Dedicated TV Channel Guide Homepage
+        // 2. Dedicated TV Channel Guide Homepage
         if (isHomeScreen) {
             HomeScreen(
                 channels = channels,
@@ -112,11 +88,11 @@ fun MainScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // 4. Corner Menu/Home hotspot pill + classic Mouse Cursor overlay inside WebView
+        // 3. Corner Menu/Home hotspot pill + classic Mouse Cursor overlay inside GeckoView
         val showCursor = !isHomeScreen &&
             cursorModeEnabled &&
             playerSession == null &&
-            customView == null &&
+            !webState.isFullscreen &&
             !drawerOpen &&
             !topBarVisible &&
             activeModal == ActiveModal.None
@@ -161,7 +137,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             visible = showCursor
         )
 
-        // 5. Auto-hiding TV Top Bar
+        // 4. Auto-hiding TV Top Bar
         TopBar(
             visible = !isHomeScreen && topBarVisible && playerSession == null,
             activeChannel = activeChannel,
@@ -172,9 +148,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
             cursorModeEnabled = cursorModeEnabled,
             onOpenHome = { viewModel.openHomeScreen() },
             onOpenChannels = { viewModel.toggleChannelDrawer(true) },
-            onBack = { viewModel.webViewController.goBack() },
-            onForward = { viewModel.webViewController.goForward() },
-            onReload = { viewModel.webViewController.reload() },
+            onBack = { viewModel.geckoController.goBack() },
+            onForward = { viewModel.geckoController.goForward() },
+            onReload = { viewModel.geckoController.reload() },
             onOpenUrlInput = { viewModel.openModal(ActiveModal.UrlInput) },
             onPlayStream = { viewModel.openStreamInNativePlayer() },
             onToggleCursorMode = { viewModel.toggleCursorMode() },
@@ -184,7 +160,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        // 6. Left TV Channel Drawer
+        // 5. Left TV Channel Drawer
         ChannelDrawer(
             visible = !isHomeScreen && drawerOpen && playerSession == null,
             channels = channels,
@@ -198,7 +174,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             onClose = { viewModel.toggleChannelDrawer(false) }
         )
 
-        // 7. Channel Zap Banner OSD (top-right)
+        // 6. Channel Zap Banner OSD (top-right)
         AnimatedVisibility(
             visible = !isHomeScreen && channelBanner != null && playerSession == null,
             enter = fadeIn(),
@@ -249,7 +225,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // 8. Fullscreen Highest-Quality Native Video Player
+        // 7. Fullscreen Highest-Quality Native Video Player
         playerSession?.let { session ->
             NativeVideoPlayer(
                 session = session,
@@ -260,7 +236,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // 9. Modals (available from both Homepage and Browser)
+        // 8. Modals (available from both Homepage and Browser)
         when (val modal = activeModal) {
             ActiveModal.None -> Unit
             ActiveModal.UrlInput -> {
@@ -300,6 +276,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
                 SettingsDialog(
                     settings = settings,
                     onUpdateSettings = { viewModel.updateSettings(it) },
+                    onOpenAdBlock = { viewModel.openModal(ActiveModal.AdBlock) },
                     onClearDataNow = { viewModel.clearPrivateDataNow() },
                     onDismiss = { viewModel.closeModal() }
                 )
@@ -319,7 +296,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // 10. Lightweight Toast Banner
+        // 9. Lightweight Toast Banner
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),

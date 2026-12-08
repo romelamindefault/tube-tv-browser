@@ -18,3 +18,6 @@ local.properties
 *.jks
 *.keystore
 keystore/
+
+# Downloaded & patched uBlock Origin bundle (fetched by Gradle preBuild)
+app/src/main/assets/extensions/ublock/

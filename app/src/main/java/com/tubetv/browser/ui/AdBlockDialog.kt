@@ -112,13 +112,14 @@ fun AdBlockDialog(
                     )
                     Column {
                         Text(
-                            text = "Site & Video AdBlocker",
+                            text = "uBlock Origin Engine (GeckoView)",
                             color = TvColors.TextPrimary,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val enabledCount = subscriptions.count { it.isEnabled }
                         Text(
-                            text = "${stats.totalRules} active rules • ${stats.pageBlocked} blocked on page • ${stats.sessionBlocked} total",
+                            text = "$enabledCount lists active • ${stats.pageBlocked} blocked on page • ${stats.sessionBlocked} total blocked",
                             color = TvColors.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -220,6 +221,22 @@ fun AdBlockDialog(
                             }
                         }
                     )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "Fanboy Annoyance" to "https://secure.fanboy.co.nz/fanboy-annoyance.txt",
+                        "EasyList" to "https://easylist.to/easylist/easylist.txt",
+                        "OISD Small" to "https://small.oisd.nl/abp"
+                    ).forEach { (presetName, presetUrl) ->
+                        TvFocusableChip(
+                            text = "+ $presetName",
+                            onClick = {
+                                newListName = presetName
+                                newListUrl = presetUrl
+                            }
+                        )
+                    }
                 }
 
                 LazyColumn(

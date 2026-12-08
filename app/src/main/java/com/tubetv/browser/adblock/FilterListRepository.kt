@@ -44,13 +44,23 @@ class FilterListRepository(
                 rootDir.mkdirs()
                 listsDir.mkdirs()
 
+                val defaults = defaultSubscriptions()
                 val loaded = loadSubscriptionsFromDisk()
                 if (loaded.isEmpty()) {
-                    val defaults = defaultSubscriptions()
                     saveSubscriptionsToDisk(defaults)
                     _subscriptions.value = defaults
                 } else {
-                    _subscriptions.value = loaded
+                    val defaultsById = defaults.associateBy { it.id }
+                    val merged = loaded.map { existing ->
+                        val def = defaultsById[existing.id]
+                        if (def != null && existing.uBlockKey == null && def.uBlockKey != null) {
+                            existing.copy(uBlockKey = def.uBlockKey)
+                        } else {
+                            existing
+                        }
+                    } + defaults.filter { def -> loaded.none { it.id == def.id } }
+                    _subscriptions.value = merged
+                    saveSubscriptionsToDisk(merged)
                 }
 
                 _customRules.value = loadCustomRulesFromDisk()
@@ -305,7 +315,8 @@ class FilterListRepository(
                             isEnabled = obj.optBoolean("isEnabled", true),
                             ruleCount = obj.optInt("ruleCount", 0),
                             lastUpdatedMs = obj.optLong("lastUpdatedMs", 0L),
-                            lastError = obj.optString("lastError", "").ifEmpty { null }
+                            lastError = obj.optString("lastError", "").ifEmpty { null },
+                            uBlockKey = obj.optString("uBlockKey", "").ifEmpty { null }
                         )
                     )
                 }
@@ -328,10 +339,52 @@ class FilterListRepository(
                     put("ruleCount", sub.ruleCount)
                     put("lastUpdatedMs", sub.lastUpdatedMs)
                     put("lastError", sub.lastError ?: "")
+                    put("uBlockKey", sub.uBlockKey ?: "")
                 }
             )
         }
         subscriptionsFile.writeText(arr.toString(2))
+    }
+
+    /**
+     * Builds the configuration payload for uBlock Origin's native bridge:
+     * (selected stock uBO keys, external filter list URLs, merged user filters text).
+     */
+    fun buildUBlockSyncPayload(): Triple<List<String>, List<String>, String> {
+        val subs = _subscriptions.value
+        val stockKeys = LinkedHashSet<String>()
+        val externalUrls = LinkedHashSet<String>()
+
+        for (sub in subs) {
+            if (!sub.isEnabled) continue
+            val key = sub.uBlockKey
+            if (!key.isNullOrBlank()) {
+                stockKeys.add(key)
+                if (key == "ublock-filters") {
+                    stockKeys.add("ublock-badware")
+                    stockKeys.add("ublock-privacy")
+                    stockKeys.add("ublock-quick-fixes")
+                    stockKeys.add("ublock-unbreak")
+                }
+            } else if (!sub.isBundled && sub.url.startsWith("http", ignoreCase = true)) {
+                externalUrls.add(sub.url)
+            }
+        }
+
+        val userFilters = buildString {
+            val bundled = runCatching { readBundledAsset() }.getOrDefault("")
+            if (bundled.isNotBlank()) {
+                append(bundled.trim())
+                append("\n")
+            }
+            val custom = _customRules.value
+            if (custom.isNotEmpty()) {
+                append("! --- TubeTV Custom Rules ---\n")
+                append(custom.joinToString("\n"))
+                append("\n")
+            }
+        }
+        return Triple(stockKeys.toList(), externalUrls.toList(), userFilters)
     }
 
     private fun loadCustomRulesFromDisk(): List<String> {
@@ -346,31 +399,59 @@ class FilterListRepository(
     private fun defaultSubscriptions(): List<FilterListSubscription> = listOf(
         FilterListSubscription(
             id = "bundled_core",
-            name = "TubeTV Core & Video AdBlock (Built-in)",
+            name = "TubeTV & uBlock Core Filters (Built-in)",
             url = "asset://$BUNDLED_ASSET_PATH",
             isBundled = true,
-            isEnabled = true
+            isEnabled = true,
+            uBlockKey = "ublock-filters"
         ),
         FilterListSubscription(
             id = "easylist",
             name = "EasyList (General Ads & Popups)",
             url = "https://easylist.to/easylist/easylist.txt",
             isBundled = false,
-            isEnabled = false
+            isEnabled = true,
+            uBlockKey = "easylist"
         ),
         FilterListSubscription(
             id = "easyprivacy",
             name = "EasyPrivacy (Trackers)",
             url = "https://easylist.to/easylist/easyprivacy.txt",
             isBundled = false,
-            isEnabled = false
+            isEnabled = true,
+            uBlockKey = "easyprivacy"
+        ),
+        FilterListSubscription(
+            id = "fanboy_annoyance",
+            name = "Fanboy's Annoyance List (Popups & Overlays)",
+            url = "https://secure.fanboy.co.nz/fanboy-annoyance.txt",
+            isBundled = false,
+            isEnabled = true,
+            uBlockKey = "fanboy-annoyance"
         ),
         FilterListSubscription(
             id = "peter_lowe",
             name = "Peter Lowe's Ad & Tracking Servers",
             url = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
             isBundled = false,
-            isEnabled = false
+            isEnabled = true,
+            uBlockKey = "plowe-0"
+        ),
+        FilterListSubscription(
+            id = "fanboy_social",
+            name = "Fanboy's Social Blocking List",
+            url = "https://easylist.to/easylist/fanboy-social.txt",
+            isBundled = false,
+            isEnabled = false,
+            uBlockKey = "fanboy-social"
+        ),
+        FilterListSubscription(
+            id = "fanboy_cookie",
+            name = "EasyList / Fanboy Cookie Notices",
+            url = "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+            isBundled = false,
+            isEnabled = false,
+            uBlockKey = "fanboy-cookiemonster"
         ),
         FilterListSubscription(
             id = "hagezi_light",

@@ -1,29 +1,32 @@
 # TubeTV Browser for Android TV
 
-A fast, TV-first Android TV browser built for channel-style tube browsing, highest-quality default video playback with remote D-pad quality selection, and multi-layer site & video adblocking.
+A fast, TV-first Android TV browser powered by **Mozilla GeckoView + uBlock Origin**, built for channel-style tube browsing, smooth full-engine video playback (plus optional fullscreen Media3 ExoPlayer with D-pad quality switching), and customizable Fanboy / EasyList / custom filter list adblocking.
 
 ## Download APK (Always Up-to-Date)
 
-Download the latest release APK directly from GitHub Releases (automatically rebuilt and updated on every push to `main`):
+Pick the APK matching your Android TV device architecture (automatically rebuilt and updated on every push to `main`):
 
-- **Direct APK Download:** https://github.com/romelamindefault/tube-tv-browser/releases/download/latest/TubeTV-latest.apk
-- **Release Page & Checksum:** https://github.com/romelamindefault/tube-tv-browser/releases/tag/latest
+- **64-bit Android TV (NVIDIA Shield, Google TV Streamer, newer 4K TVs):**
+  https://github.com/romelamindefault/tube-tv-browser/releases/download/latest/TubeTV-arm64-v8a-latest.apk
+- **32-bit Android TV (Chromecast with Google TV, budget TV sticks/boxes):**
+  https://github.com/romelamindefault/tube-tv-browser/releases/download/latest/TubeTV-armeabi-v7a-latest.apk
+- **All Release Assets & SHA256 Checksums:**
+  https://github.com/romelamindefault/tube-tv-browser/releases/tag/latest
 
 ## Features
 
-- **Channel-Style Browsing:** Numbered TV channel rail (`01`, `02`, ...) with `CH+` / `CH-` wrap-around zapping, on-screen channel banner, custom channel editor, and bulk `Name | URL` import.
-- **Highest Quality by Default + D-pad Picker:** Automatically detects `.m3u8` (HLS), `.mpd` (DASH), and `.mp4` streams and launches fullscreen Media3 ExoPlayer at the maximum available resolution/bitrate. Press `DPAD_CENTER` -> **Quality** to switch resolutions manually with your remote.
-- **Fast Site & Video AdBlocker:** Lock-free request filtering with EasyList/ABP/Hosts syntax support, popunder suppression (`window.open` + `onCreateWindow`), cosmetic CSS hiding, and synthetic empty VAST responses for pre-roll video ad tags so players don't hang. Add custom filter list URLs or manual rules anytime.
-- **TV Remote Controls:** Smooth accelerated D-pad Virtual Cursor with edge auto-scrolling, top-edge focus handoff to the Top Bar, Focus Mode toggle, and optional auto-clear browsing data on exit.
+- **Mozilla GeckoView Engine (No System WebView):** Full Gecko media stack with hardware decoding, MSE/HLS/DASH video playback, 4K screen reporting, and automatic popup/popunder blocking.
+- **Built-in uBlock Origin + Custom Filter Lists:** Pre-loaded with **uBlock Core**, **EasyList**, **EasyPrivacy**, **Fanboy's Annoyance List**, and **Peter Lowe's**, plus Top Bar → **Settings** (or **AdBlock**) to add any custom filter list URL (Fanboy, OISD, hosts, ABP) or manual rules.
+- **Channel Guide Homepage & Quick Zapping:** Open directly to your channel grid to **Watch**, **Add**, **Edit**, **Delete**, or **Import** channels, and zap channels anytime with `CH+` / `CH-`.
+- **TV Remote Mouse Cursor by Default:** Classic mouse arrow cursor driven by D-pad with edge scrolling, clickable top-left **Menu** button, and instant return to the Channel Homepage on `Back`.
+- **Highest Quality by Default + D-pad Picker:** Optional fullscreen Media3 ExoPlayer forces highest available bitrate/resolution by default with D-pad quality selection.
 
 ## Installing on Android TV
 
-### Option 1: Sideload via ADB
 ```bash
-adb install -r TubeTV-latest.apk
-```
+# For 64-bit devices (Shield / Google TV Streamer):
+adb install -r TubeTV-arm64-v8a-latest.apk
 
-### Option 2: Direct on Android TV
-1. Open the **Downloader** app (or any TV browser) on your Android TV.
-2. Enter: `https://github.com/romelamindefault/tube-tv-browser/releases/download/latest/TubeTV-latest.apk`
-3. Install the downloaded APK. Because all automated builds share the same persistent release signing key and increment `versionCode`, future updates install cleanly right over the previous version.
+# For 32-bit devices (Chromecast with Google TV / sticks):
+adb install -r TubeTV-armeabi-v7a-latest.apk
+```

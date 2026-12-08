@@ -4,7 +4,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.webkit.WebView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.ScreenLength
 
 data class VirtualCursorState(
     val x: Float = 640f,
@@ -26,10 +28,9 @@ data class VirtualCursorState(
 )
 
 /**
- * Smooth 60fps mouse cursor driven by TV remote D-pad keys over a WebView.
- * Supports acceleration on held D-pad keys, edge auto-scrolling, top-edge focus handoff
- * and top-left Menu hotspot click to open the Top Bar, hover events, and reliable
- * asynchronous touchscreen-sourced MotionEvent click dispatch.
+ * Smooth 60fps mouse cursor driven by TV remote D-pad keys over GeckoView.
+ * Dispatches touch taps, mouse hovers, and smooth PanZoomController edge scrolling
+ * directly to GeckoView's GeckoSession, plus top-edge and top-left Menu hotspot triggers.
  */
 class VirtualCursorController(
     private val scope: CoroutineScope,
@@ -66,11 +67,12 @@ class VirtualCursorController(
         }
     }
 
-    /**
-     * Handles a KeyEvent while the WebView is active in Mouse Cursor Mode.
-     * Returns true if consumed.
-     */
-    fun handleKeyEvent(event: KeyEvent, webView: WebView?): Boolean {
+    fun handleKeyEvent(
+        event: KeyEvent,
+        geckoView: GeckoView?,
+        session: GeckoSession?,
+        scrollY: Int
+    ): Boolean {
         val code = event.keyCode
         val isDirection = code == KeyEvent.KEYCODE_DPAD_UP ||
             code == KeyEvent.KEYCODE_DPAD_DOWN ||
@@ -79,10 +81,9 @@ class VirtualCursorController(
 
         if (isDirection) {
             if (event.action == KeyEvent.ACTION_DOWN) {
-                // Top-edge handoff to Top Bar if cursor is already at the top and page is at top
                 if (code == KeyEvent.KEYCODE_DPAD_UP &&
                     _state.value.y <= TOP_EDGE_HANDOFF_PX &&
-                    (webView == null || !webView.canScrollVertically(-1))
+                    scrollY <= 4
                 ) {
                     clearHeldKeys()
                     onTopBarTrigger()
@@ -93,8 +94,8 @@ class VirtualCursorController(
                     if (heldDirections.size == 1) {
                         holdStartMs = SystemClock.uptimeMillis()
                     }
-                    stepMovement(webView, singleStepBoost = true)
-                    ensureTickerRunning(webView)
+                    stepMovement(geckoView, session, singleStepBoost = true)
+                    ensureTickerRunning(geckoView, session)
                 }
                 return true
             } else if (event.action == KeyEvent.ACTION_UP) {
@@ -125,8 +126,8 @@ class VirtualCursorController(
                     onTopBarTrigger()
                     return true
                 }
-                if (webView != null) {
-                    dispatchClick(webView, cur.x, cur.y)
+                if (geckoView != null && session != null) {
+                    dispatchClick(geckoView, session, cur.x, cur.y)
                 }
                 return true
             }
@@ -135,18 +136,22 @@ class VirtualCursorController(
         return false
     }
 
-    private fun ensureTickerRunning(webView: WebView?) {
+    private fun ensureTickerRunning(geckoView: GeckoView?, session: GeckoSession?) {
         if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            delay(130L) // brief delay after initial tap before smooth repeat glides
+            delay(130L)
             while (isActive && heldDirections.isNotEmpty()) {
-                stepMovement(webView, singleStepBoost = false)
+                stepMovement(geckoView, session, singleStepBoost = false)
                 delay(16L)
             }
         }
     }
 
-    private fun stepMovement(webView: WebView?, singleStepBoost: Boolean) {
+    private fun stepMovement(
+        geckoView: GeckoView?,
+        session: GeckoSession?,
+        singleStepBoost: Boolean
+    ) {
         val cur = _state.value
         val heldMs = (SystemClock.uptimeMillis() - holdStartMs).coerceAtLeast(0L)
         val speed = when {
@@ -166,25 +171,28 @@ class VirtualCursorController(
         var nextX = cur.x + dx
         var nextY = cur.y + dy
 
-        // Auto-scroll WebView when cursor pushes into edges
-        if (webView != null) {
-            var scrollX = 0
-            var scrollY = 0
+        // Edge scrolling via GeckoView PanZoomController
+        if (session != null) {
+            var scrollX = 0f
+            var scrollY = 0f
             val edgeMargin = 48f
-            val scrollStep = (speed * 1.45f).toInt().coerceAtLeast(16)
+            val scrollStep = speed * 1.65f
 
-            if (dy < 0 && nextY < edgeMargin && webView.canScrollVertically(-1)) {
+            if (dy < 0 && nextY < edgeMargin) {
                 scrollY = -scrollStep
-            } else if (dy > 0 && nextY > cur.viewportHeight - edgeMargin && webView.canScrollVertically(1)) {
+            } else if (dy > 0 && nextY > cur.viewportHeight - edgeMargin) {
                 scrollY = scrollStep
             }
-            if (dx < 0 && nextX < edgeMargin && webView.canScrollHorizontally(-1)) {
+            if (dx < 0 && nextX < edgeMargin) {
                 scrollX = -scrollStep
-            } else if (dx > 0 && nextX > cur.viewportWidth - edgeMargin && webView.canScrollHorizontally(1)) {
+            } else if (dx > 0 && nextX > cur.viewportWidth - edgeMargin) {
                 scrollX = scrollStep
             }
-            if (scrollX != 0 || scrollY != 0) {
-                webView.scrollBy(scrollX, scrollY)
+            if (scrollX != 0f || scrollY != 0f) {
+                session.panZoomController.scrollBy(
+                    ScreenLength.fromPixels(scrollX.toDouble()),
+                    ScreenLength.fromPixels(scrollY.toDouble())
+                )
             }
         }
 
@@ -198,116 +206,121 @@ class VirtualCursorController(
             lastActiveMs = System.currentTimeMillis()
         )
 
-        if (webView != null) {
-            dispatchHoverMove(webView, nextX, nextY)
+        if (geckoView != null && session != null) {
+            dispatchHoverMove(geckoView, session, nextX, nextY)
         }
     }
 
-    private fun dispatchHoverMove(webView: WebView, screenX: Float, screenY: Float) {
-        val (localX, localY) = toWebViewCoords(webView, screenX, screenY)
+    private fun dispatchHoverMove(
+        geckoView: GeckoView,
+        session: GeckoSession,
+        screenX: Float,
+        screenY: Float
+    ) {
+        val (localX, localY) = toLocalCoords(geckoView, screenX, screenY)
         val now = SystemClock.uptimeMillis()
-        val props = arrayOf(
-            MotionEvent.PointerProperties().apply {
-                id = 0
-                toolType = MotionEvent.TOOL_TYPE_MOUSE
-            }
+        val ev = buildPointerEvent(
+            downTime = now,
+            eventTime = now,
+            action = MotionEvent.ACTION_HOVER_MOVE,
+            x = localX,
+            y = localY,
+            source = InputDevice.SOURCE_MOUSE,
+            toolType = MotionEvent.TOOL_TYPE_MOUSE,
+            pressure = 0f
         )
-        val coords = arrayOf(
-            MotionEvent.PointerCoords().apply {
-                x = localX
-                y = localY
-                pressure = 0f
-                size = 1f
-            }
-        )
-        val hover = MotionEvent.obtain(
-            now,
-            now,
-            MotionEvent.ACTION_HOVER_MOVE,
-            1,
-            props,
-            coords,
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_MOUSE,
-            0
-        )
-        webView.dispatchGenericMotionEvent(hover)
-        hover.recycle()
+        session.panZoomController.onMouseEvent(ev)
+        ev.recycle()
     }
 
-    private fun dispatchClick(webView: WebView, screenX: Float, screenY: Float) {
-        val (localX, localY) = toWebViewCoords(webView, screenX, screenY)
+    private fun dispatchClick(
+        geckoView: GeckoView,
+        session: GeckoSession,
+        screenX: Float,
+        screenY: Float
+    ) {
+        val (localX, localY) = toLocalCoords(geckoView, screenX, screenY)
         val downTime = SystemClock.uptimeMillis()
 
-        val props = arrayOf(
-            MotionEvent.PointerProperties().apply {
-                id = 0
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
+        val downEvent = buildPointerEvent(
+            downTime = downTime,
+            eventTime = downTime,
+            action = MotionEvent.ACTION_DOWN,
+            x = localX,
+            y = localY,
+            source = InputDevice.SOURCE_TOUCHSCREEN,
+            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            pressure = 1f
         )
-        val coords = arrayOf(
-            MotionEvent.PointerCoords().apply {
-                x = localX
-                y = localY
-                pressure = 1f
-                size = 1f
-            }
-        )
-
-        val downEvent = MotionEvent.obtain(
-            downTime,
-            downTime,
-            MotionEvent.ACTION_DOWN,
-            1,
-            props,
-            coords,
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0
-        )
-        webView.requestFocus()
-        webView.dispatchTouchEvent(downEvent)
+        geckoView.requestFocus()
+        session.panZoomController.onTouchEvent(downEvent)
         downEvent.recycle()
 
         scope.launch(Dispatchers.Main) {
             delay(45L)
             val upTime = SystemClock.uptimeMillis()
-            val upEvent = MotionEvent.obtain(
-                downTime,
-                upTime,
-                MotionEvent.ACTION_UP,
-                1,
-                props,
-                coords,
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0
+            val upEvent = buildPointerEvent(
+                downTime = downTime,
+                eventTime = upTime,
+                action = MotionEvent.ACTION_UP,
+                x = localX,
+                y = localY,
+                source = InputDevice.SOURCE_TOUCHSCREEN,
+                toolType = MotionEvent.TOOL_TYPE_FINGER,
+                pressure = 1f
             )
-            webView.dispatchTouchEvent(upEvent)
+            session.panZoomController.onTouchEvent(upEvent)
             upEvent.recycle()
         }
     }
 
-    private fun toWebViewCoords(webView: WebView, screenX: Float, screenY: Float): Pair<Float, Float> {
+    private fun buildPointerEvent(
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        x: Float,
+        y: Float,
+        source: Int,
+        toolType: Int,
+        pressure: Float
+    ): MotionEvent {
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                this.toolType = toolType
+            }
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                this.pressure = pressure
+                this.size = 1f
+            }
+        )
+        return MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            1,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            source,
+            0
+        )
+    }
+
+    private fun toLocalCoords(geckoView: GeckoView, screenX: Float, screenY: Float): Pair<Float, Float> {
         val loc = IntArray(2)
-        webView.getLocationInWindow(loc)
-        val localX = (screenX - loc[0]).coerceIn(0f, (webView.width - 1).coerceAtLeast(1).toFloat())
-        val localY = (screenY - loc[1]).coerceIn(0f, (webView.height - 1).coerceAtLeast(1).toFloat())
+        geckoView.getLocationInWindow(loc)
+        val localX = (screenX - loc[0]).coerceIn(0f, (geckoView.width - 1).coerceAtLeast(1).toFloat())
+        val localY = (screenY - loc[1]).coerceIn(0f, (geckoView.height - 1).coerceAtLeast(1).toFloat())
         return localX to localY
     }
 

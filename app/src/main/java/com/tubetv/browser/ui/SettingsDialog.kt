@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,7 @@ import com.tubetv.browser.ui.theme.TvColors
 fun SettingsDialog(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onOpenAdBlock: () -> Unit,
     onClearDataNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -86,12 +88,22 @@ fun SettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                TvFocusableButton(
+                    text = "AdBlock & Custom Filter Lists (Fanboy / EasyList)",
+                    icon = Icons.Rounded.Shield,
+                    highlighted = true,
+                    accentColor = TvColors.AccentGreen,
+                    onClick = onOpenAdBlock,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(firstFocus)
+                )
+
                 TvToggleRow(
                     title = "Auto Native Player",
                     subtitle = "Launch fast fullscreen ExoPlayer automatically when video plays",
                     checked = settings.autoNativePlayer,
-                    onToggle = { v -> onUpdateSettings { it.copy(autoNativePlayer = v) } },
-                    modifier = Modifier.focusRequester(firstFocus)
+                    onToggle = { v -> onUpdateSettings { it.copy(autoNativePlayer = v) } }
                 )
 
                 TvToggleRow(
