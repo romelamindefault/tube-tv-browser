@@ -42,6 +42,8 @@ fun SettingsDialog(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onOpenAdBlock: () -> Unit,
     onClearDataNow: () -> Unit,
+    lastCrashLog: String? = null,
+    onClearCrashLog: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -140,6 +142,41 @@ fun SettingsDialog(
                     checked = settings.clearDataOnExit,
                     onToggle = { v -> onUpdateSettings { it.copy(clearDataOnExit = v) } }
                 )
+
+                if (!lastCrashLog.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(TvColors.AccentDanger.copy(alpha = 0.12f))
+                            .border(1.dp, TvColors.AccentDanger.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Last Crash Log",
+                                color = TvColors.AccentDanger,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TvFocusableButton(
+                                text = "Clear Log",
+                                accentColor = TvColors.AccentDanger,
+                                onClick = onClearCrashLog
+                            )
+                        }
+                        Text(
+                            text = lastCrashLog,
+                            color = TvColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
 
             Row(

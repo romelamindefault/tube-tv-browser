@@ -16,6 +16,7 @@ import com.tubetv.browser.data.AppSettings
 import com.tubetv.browser.data.Channel
 import com.tubetv.browser.data.ChannelCatalogHelper
 import com.tubetv.browser.data.ChannelRepository
+import com.tubetv.browser.data.CrashReporter
 import com.tubetv.browser.data.SettingsRepository
 import com.tubetv.browser.player.PlayerSession
 import com.tubetv.browser.player.VideoStream
@@ -68,6 +69,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val customRules: StateFlow<List<String>> = filterListRepository.customRules
     val isFilterBusy: StateFlow<Boolean> = filterListRepository.isBusy
     val webUiState: StateFlow<WebViewUiState> = webController.uiState
+    val webViewGeneration: StateFlow<Int> = webController.webViewGeneration
     val detectedStreams: StateFlow<List<VideoStream>> = webController.detectedStreams
     val cursorState: StateFlow<VirtualCursorState> = cursorController.state
 
@@ -102,6 +104,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _lastCrashLog = MutableStateFlow(CrashReporter.readLastCrash(application))
+    val lastCrashLog: StateFlow<String?> = _lastCrashLog.asStateFlow()
 
     private var bannerJob: Job? = null
     private var topBarHideJob: Job? = null
@@ -196,6 +201,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectChannel(channel: Channel) {
+        val comingFromHome = _isHomeScreen.value
         autoLaunchJob?.cancel()
         _isHomeScreen.value = false
         _activeChannel.value = channel
@@ -204,8 +210,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _playerSession.value = null
         hideTopBar()
         applyEffectiveOptions(channel, settings.value)
+        if (comingFromHome) {
+            webController.markClearHistoryOnNextLoad()
+        }
         webController.loadUrl(channel.url)
         showChannelBanner(channel)
+    }
+
+    fun navigateBackFromWeb(): Boolean {
+        autoLaunchJob?.cancel()
+        cursorController.clearHeldKeys()
+        val navigated = webController.goBack()
+        if (!navigated) {
+            openHomeScreen()
+        }
+        return navigated
     }
 
     fun zapNextChannel() {
@@ -472,6 +491,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun clearPrivateDataNow() {
         webController.clearPrivateData()
         showToast("Cleared cookies, cache, and history")
+    }
+
+    fun clearLastCrashLog() {
+        CrashReporter.clearLastCrash(getApplication())
+        _lastCrashLog.value = null
     }
 
     fun showToast(msg: String) {

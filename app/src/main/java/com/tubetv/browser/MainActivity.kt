@@ -11,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.tubetv.browser.data.CrashReporter
 import com.tubetv.browser.ui.ActiveModal
 import com.tubetv.browser.ui.BrowserViewModel
 import com.tubetv.browser.ui.MainScreen
@@ -22,6 +23,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        CrashReporter.install(applicationContext)
+        viewModel.webController.attachActivityContext(this)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveTvMode()
@@ -43,6 +47,21 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.webController.onActivityResume()
+    }
+
+    override fun onPause() {
+        viewModel.webController.onActivityPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        viewModel.webController.detachActivityContext()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -140,34 +159,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleBackPress() {
-        when {
-            viewModel.activeModal.value != ActiveModal.None -> {
-                viewModel.closeModal()
-            }
-            viewModel.playerSession.value != null -> {
-                if (viewModel.playerQualityMenuOpen.value) {
-                    viewModel.setPlayerQualityMenuOpen(false)
-                } else {
-                    viewModel.closeNativePlayerStayOnPage()
+        try {
+            when {
+                viewModel.activeModal.value != ActiveModal.None -> {
+                    viewModel.closeModal()
+                }
+                viewModel.playerSession.value != null -> {
+                    if (viewModel.playerQualityMenuOpen.value) {
+                        viewModel.setPlayerQualityMenuOpen(false)
+                    } else {
+                        viewModel.closeNativePlayerStayOnPage()
+                    }
+                }
+                viewModel.isHomeScreen.value -> {
+                    viewModel.openModal(ActiveModal.ExitConfirm)
+                }
+                viewModel.channelDrawerOpen.value -> {
+                    viewModel.toggleChannelDrawer(false)
+                }
+                viewModel.webController.uiState.value.customFullscreenView != null -> {
+                    viewModel.webController.exitCustomFullscreen()
+                }
+                viewModel.topBarVisible.value -> {
+                    viewModel.hideTopBar()
+                }
+                else -> {
+                    viewModel.navigateBackFromWeb()
                 }
             }
-            viewModel.isHomeScreen.value -> {
-                viewModel.openModal(ActiveModal.ExitConfirm)
-            }
-            viewModel.channelDrawerOpen.value -> {
-                viewModel.toggleChannelDrawer(false)
-            }
-            viewModel.webController.uiState.value.customFullscreenView != null -> {
-                viewModel.webController.exitCustomFullscreen()
-            }
-            viewModel.topBarVisible.value -> {
-                viewModel.hideTopBar()
-            }
-            else -> {
-                if (!viewModel.webController.goBack()) {
-                    viewModel.openHomeScreen()
-                }
-            }
+        } catch (t: Throwable) {
+            viewModel.showToast("Back error: ${t.javaClass.simpleName}")
+            viewModel.openHomeScreen()
         }
     }
 

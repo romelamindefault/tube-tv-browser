@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ fun MainScreen(
     val isFilterBusy by viewModel.isFilterBusy.collectAsStateWithLifecycle()
     val adBlockStats by viewModel.adBlockStats.collectAsStateWithLifecycle()
     val webState by viewModel.webUiState.collectAsStateWithLifecycle()
+    val webViewGeneration by viewModel.webViewGeneration.collectAsStateWithLifecycle()
     val detectedStreams by viewModel.detectedStreams.collectAsStateWithLifecycle()
     val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
 
@@ -65,6 +67,7 @@ fun MainScreen(
     val playerQualityMenuOpen by viewModel.playerQualityMenuOpen.collectAsStateWithLifecycle()
     val channelBanner by viewModel.channelBanner.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val lastCrashLog by viewModel.lastCrashLog.collectAsStateWithLifecycle()
 
     val effectiveAdBlock = settings.adBlockGlobalEnabled && (activeChannel?.adBlockEnabled ?: true)
 
@@ -81,13 +84,19 @@ fun MainScreen(
             }
     ) {
         // 1. Android WebView engine surface
-        AndroidView(
-            factory = { viewModel.getOrCreateWebView() },
-            update = { wv ->
-                wv.visibility = if (isHomeScreen || playerSession != null) View.INVISIBLE else View.VISIBLE
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(webViewGeneration) {
+            AndroidView(
+                factory = {
+                    viewModel.getOrCreateWebView().also { wv ->
+                        (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                    }
+                },
+                update = { wv ->
+                    wv.visibility = if (isHomeScreen || playerSession != null) View.INVISIBLE else View.VISIBLE
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // 2. Dedicated TV Channel Guide Homepage
         if (isHomeScreen) {
@@ -166,7 +175,7 @@ fun MainScreen(
             cursorModeEnabled = cursorModeEnabled,
             onOpenHome = { viewModel.openHomeScreen() },
             onOpenChannels = { viewModel.toggleChannelDrawer(true) },
-            onBack = { viewModel.webController.goBack() },
+            onBack = { viewModel.navigateBackFromWeb() },
             onForward = { viewModel.webController.goForward() },
             onReload = { viewModel.webController.reload() },
             onOpenUrlInput = { viewModel.openModal(ActiveModal.UrlInput) },
@@ -322,6 +331,8 @@ fun MainScreen(
                     onUpdateSettings = { viewModel.updateSettings(it) },
                     onOpenAdBlock = { viewModel.openModal(ActiveModal.AdBlock) },
                     onClearDataNow = { viewModel.clearPrivateDataNow() },
+                    lastCrashLog = lastCrashLog,
+                    onClearCrashLog = { viewModel.clearLastCrashLog() },
                     onDismiss = { viewModel.closeModal() }
                 )
             }
