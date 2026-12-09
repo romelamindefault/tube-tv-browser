@@ -52,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tubetv.browser.adblock.AdBlockStats
-import com.tubetv.browser.browser.GeckoUiState
+import com.tubetv.browser.browser.WebViewUiState
 import com.tubetv.browser.data.Channel
 import com.tubetv.browser.player.VideoStream
 import com.tubetv.browser.ui.components.TvFocusableButton
@@ -63,7 +63,7 @@ import com.tubetv.browser.ui.theme.TvColors
 fun TopBar(
     visible: Boolean,
     activeChannel: Channel?,
-    webState: GeckoUiState,
+    webState: WebViewUiState,
     detectedStreams: List<VideoStream>,
     adBlockStats: AdBlockStats,
     adBlockEnabled: Boolean,

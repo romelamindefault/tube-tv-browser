@@ -81,17 +81,20 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.tubetv.browser.browser.TubeWebViewController
 import com.tubetv.browser.ui.components.TvFocusableButton
 import com.tubetv.browser.ui.components.TvFocusableIconButton
 import com.tubetv.browser.ui.components.TvFocusableRow
 import com.tubetv.browser.ui.theme.TvColors
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Fullscreen TV-first ExoPlayer with:
@@ -138,6 +141,7 @@ fun NativeVideoPlayer(
 
     val failedUrls = remember(session.primaryStream.url) { mutableStateListOf<String>() }
     var manualStreamOverride by remember(session.primaryStream.url) { mutableStateOf<VideoStream?>(null) }
+    var pendingResumePosMs by remember(session.primaryStream.url) { mutableLongStateOf(0L) }
 
     val candidateStreams = remember(session.primaryStream, session.variantStreams) {
         (listOf(session.primaryStream) + session.variantStreams).distinctBy { it.url }
@@ -145,6 +149,11 @@ fun NativeVideoPlayer(
     val activeStream = manualStreamOverride
         ?: candidateStreams.firstOrNull { it.url !in failedUrls }
         ?: session.primaryStream
+
+    val activeHeadersRef = remember { AtomicReference<Map<String, String>>(activeStream.headers) }
+    LaunchedEffect(activeStream.headers) {
+        activeHeadersRef.set(activeStream.headers)
+    }
 
     var selectedQuality by remember(activeStream.url) {
         mutableStateOf<QualityOption>(
@@ -169,17 +178,19 @@ fun NativeVideoPlayer(
                     .filter { !it.isAdaptive || availableAdaptiveTracks.isEmpty() }
                     .forEach { stream -> add(QualityOption.DirectVariant(stream)) }
             }
-        }
+        }.distinctBy { it.key }
     }
 
     val trackSelector = remember {
         DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .clearVideoSizeConstraints()
+                .clearViewportSizeConstraints()
                 .setForceHighestSupportedBitrate(true)
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setExceedRendererCapabilitiesIfNecessary(false)
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .build()
         }
     }
@@ -190,38 +201,48 @@ fun NativeVideoPlayer(
             .build()
     }
 
-    val httpFactory = remember(activeStream.url, activeStream.headers) {
-        val headers = activeStream.headers
-        val userAgent = headers.entries
-            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-            ?.value
-            ?: DEFAULT_DESKTOP_UA
-        val filteredHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-        DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
-            .apply {
-                if (filteredHeaders.isNotEmpty()) {
-                    setDefaultRequestProperties(filteredHeaders)
+    val dynamicHttpFactory = remember {
+        DataSource.Factory {
+            val headers = activeHeadersRef.get()
+            val userAgent = headers.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?: DEFAULT_DESKTOP_UA
+            val filteredHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+            DefaultHttpDataSource.Factory()
+                .setUserAgent(userAgent)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(15_000)
+                .apply {
+                    if (filteredHeaders.isNotEmpty()) {
+                        setDefaultRequestProperties(filteredHeaders)
+                    }
                 }
-            }
+                .createDataSource()
+        }
     }
 
-    val exoPlayer = remember(activeStream.url, activeStream.headers) {
+    val exoPlayer = remember {
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dynamicHttpFactory))
             .build()
-            .apply {
-                playWhenReady = true
-                setMediaItem(buildMediaItem(activeStream))
-                prepare()
-            }
+    }
+
+    LaunchedEffect(activeStream.url) {
+        activeHeadersRef.set(activeStream.headers)
+        val resumeAt = pendingResumePosMs
+        pendingResumePosMs = 0L
+        isBuffering = true
+        errorMessage = null
+        val resumePlay = if (exoPlayer.playbackState == Player.STATE_IDLE) true else exoPlayer.playWhenReady
+        exoPlayer.setMediaItem(buildMediaItem(activeStream), resumeAt)
+        exoPlayer.playWhenReady = resumePlay
+        exoPlayer.prepare()
     }
 
     DisposableEffect(exoPlayer) {
@@ -244,16 +265,28 @@ fun NativeVideoPlayer(
                 if (extracted.isNotEmpty()) {
                     availableAdaptiveTracks = extracted
                     if (selectedQuality is QualityOption.AutoHighest) {
-                        val highest = extracted.maxByOrNull { it.height * 10000L + it.bitrate }
+                        val highest = extracted
+                            .filter { tracks.groups.getOrNull(it.groupIndex)?.isTrackSupported(it.trackIndex) == true }
+                            .maxByOrNull { it.height * 10000L + it.bitrate }
+                            ?: extracted.maxByOrNull { it.height * 10000L + it.bitrate }
                         if (highest != null) {
                             val group = tracks.groups.getOrNull(highest.groupIndex)
-                            if (group != null && !group.isTrackSelected(highest.trackIndex)) {
-                                trackSelector.parameters = trackSelector.buildUponParameters()
-                                    .setForceHighestSupportedBitrate(true)
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(group.mediaTrackGroup, highest.trackIndex)
-                                    )
-                                    .build()
+                            if (group != null &&
+                                highest.trackIndex in 0 until group.mediaTrackGroup.length &&
+                                !group.isTrackSelected(highest.trackIndex)
+                            ) {
+                                runCatching {
+                                    trackSelector.parameters = trackSelector.buildUponParameters()
+                                        .clearVideoSizeConstraints()
+                                        .clearViewportSizeConstraints()
+                                        .setForceHighestSupportedBitrate(true)
+                                        .setExceedVideoConstraintsIfNecessary(true)
+                                        .setExceedRendererCapabilitiesIfNecessary(true)
+                                        .setOverrideForType(
+                                            TrackSelectionOverride(group.mediaTrackGroup, highest.trackIndex)
+                                        )
+                                        .build()
+                                }
                             }
                             activeResolutionLabel = highest.label
                             return
@@ -270,6 +303,28 @@ fun NativeVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (selectedQuality is QualityOption.AdaptiveTrack &&
+                    (error.errorCode in PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)
+                ) {
+                    selectedQuality = QualityOption.AutoHighest
+                    activeResolutionLabel = "Auto (Supported)"
+                    errorMessage = null
+                    isBuffering = true
+                    runCatching {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .clearVideoSizeConstraints()
+                            .clearViewportSizeConstraints()
+                            .setForceHighestSupportedBitrate(true)
+                            .setExceedVideoConstraintsIfNecessary(false)
+                            .setExceedRendererCapabilitiesIfNecessary(false)
+                            .build()
+                        exoPlayer.prepare()
+                        exoPlayer.play()
+                    }
+                    return
+                }
                 val nextCandidate = if (manualStreamOverride == null) {
                     candidateStreams.firstOrNull { it.url != activeStream.url && it.url !in failedUrls }
                 } else null
@@ -344,25 +399,37 @@ fun NativeVideoPlayer(
         onManualQualitySelected()
         when (option) {
             is QualityOption.AutoHighest -> {
-                trackSelector.parameters = trackSelector.buildUponParameters()
-                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setForceHighestSupportedBitrate(true)
-                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                    .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .build()
+                runCatching {
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .clearVideoSizeConstraints()
+                        .clearViewportSizeConstraints()
+                        .setForceHighestSupportedBitrate(true)
+                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                        .setExceedVideoConstraintsIfNecessary(true)
+                        .setExceedRendererCapabilitiesIfNecessary(true)
+                        .build()
+                }
                 activeResolutionLabel = "Highest"
             }
 
             is QualityOption.AdaptiveTrack -> {
                 val tracks = currentTracksSnapshot ?: exoPlayer.currentTracks
                 val group = tracks.groups.getOrNull(option.groupIndex)
-                if (group != null) {
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setForceHighestSupportedBitrate(false)
-                        .setOverrideForType(
-                            TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
-                        )
-                        .build()
+                if (group != null && option.trackIndex in 0 until group.mediaTrackGroup.length) {
+                    runCatching {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .clearVideoSizeConstraints()
+                            .clearViewportSizeConstraints()
+                            .setForceHighestSupportedBitrate(false)
+                            .setExceedVideoConstraintsIfNecessary(true)
+                            .setExceedRendererCapabilitiesIfNecessary(true)
+                            .setOverrideForType(
+                                TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
+                            )
+                            .build()
+                    }
                     activeResolutionLabel = option.label
                 }
             }
@@ -374,14 +441,22 @@ fun NativeVideoPlayer(
                 if (option.stream.url == activeStream.url) {
                     val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val resumePlay = exoPlayer.playWhenReady
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        .setForceHighestSupportedBitrate(true)
-                        .build()
+                    activeHeadersRef.set(option.stream.headers)
+                    runCatching {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .clearVideoSizeConstraints()
+                            .clearViewportSizeConstraints()
+                            .setForceHighestSupportedBitrate(true)
+                            .setExceedVideoConstraintsIfNecessary(true)
+                            .setExceedRendererCapabilitiesIfNecessary(true)
+                            .build()
+                    }
                     exoPlayer.setMediaItem(buildMediaItem(option.stream), resumePos)
                     exoPlayer.playWhenReady = resumePlay
                     exoPlayer.prepare()
                 } else {
+                    pendingResumePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     manualStreamOverride = option.stream
                 }
                 activeResolutionLabel = option.label
@@ -848,7 +923,13 @@ private fun extractAdaptiveVideoTracks(tracks: Tracks): List<QualityOption.Adapt
     for ((gIdx, group) in tracks.groups.withIndex()) {
         if (group.type != C.TRACK_TYPE_VIDEO) continue
         for (tIdx in 0 until group.length) {
-            if (!group.isTrackSupported(tIdx)) continue
+            val support = group.getTrackSupport(tIdx)
+            if (support == C.FORMAT_UNSUPPORTED_TYPE ||
+                support == C.FORMAT_UNSUPPORTED_SUBTYPE ||
+                support == C.FORMAT_UNSUPPORTED_DRM
+            ) {
+                continue
+            }
             val fmt = group.getTrackFormat(tIdx)
             val height = fmt.height.coerceAtLeast(0)
             val width = fmt.width.coerceAtLeast(0)
@@ -892,5 +973,4 @@ private fun formatDuration(ms: Long): String {
     }
 }
 
-private const val DEFAULT_DESKTOP_UA =
-    "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0"
+private const val DEFAULT_DESKTOP_UA = TubeWebViewController.DESKTOP_UA

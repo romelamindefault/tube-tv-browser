@@ -19,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -62,6 +64,7 @@ fun AdBlockDialog(
     onToggleGlobal: (Boolean) -> Unit,
     onToggleSubscription: (String, Boolean) -> Unit,
     onAddSubscription: (String, String) -> Unit,
+    onEditSubscription: (String, String, String) -> Unit,
     onRefreshSubscription: (String) -> Unit,
     onRefreshAll: () -> Unit,
     onRemoveSubscription: (String) -> Unit,
@@ -70,6 +73,7 @@ fun AdBlockDialog(
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Filter Lists, 1 = Custom Rules
+    var editingSubId by remember { mutableStateOf<String?>(null) }
     var newListName by remember { mutableStateOf("") }
     var newListUrl by remember { mutableStateOf("") }
     var newCustomRule by remember { mutableStateOf("") }
@@ -112,7 +116,7 @@ fun AdBlockDialog(
                     )
                     Column {
                         Text(
-                            text = "uBlock Origin Engine (GeckoView)",
+                            text = "TubeTV AdBlock & Filter Lists",
                             color = TvColors.TextPrimary,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold
@@ -202,7 +206,13 @@ fun AdBlockDialog(
                         placeholder = "https://.../list.txt",
                         onDone = {
                             if (newListUrl.isNotBlank()) {
-                                onAddSubscription(newListName, newListUrl)
+                                val targetEditId = editingSubId
+                                if (targetEditId != null) {
+                                    onEditSubscription(targetEditId, newListName, newListUrl)
+                                    editingSubId = null
+                                } else {
+                                    onAddSubscription(newListName, newListUrl)
+                                }
                                 newListName = ""
                                 newListUrl = ""
                             }
@@ -210,17 +220,34 @@ fun AdBlockDialog(
                         modifier = Modifier.weight(0.50f)
                     )
                     TvFocusableButton(
-                        text = "Add List",
-                        icon = Icons.Rounded.Add,
+                        text = if (editingSubId != null) "Save List" else "Add List",
+                        icon = if (editingSubId != null) Icons.Rounded.Save else Icons.Rounded.Add,
                         highlighted = true,
                         onClick = {
                             if (newListUrl.isNotBlank()) {
-                                onAddSubscription(newListName, newListUrl)
+                                val targetEditId = editingSubId
+                                if (targetEditId != null) {
+                                    onEditSubscription(targetEditId, newListName, newListUrl)
+                                    editingSubId = null
+                                } else {
+                                    onAddSubscription(newListName, newListUrl)
+                                }
                                 newListName = ""
                                 newListUrl = ""
                             }
                         }
                     )
+                    if (editingSubId != null) {
+                        TvFocusableIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Cancel Edit",
+                            onClick = {
+                                editingSubId = null
+                                newListName = ""
+                                newListUrl = ""
+                            }
+                        )
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -295,6 +322,16 @@ fun AdBlockDialog(
 
                             if (!sub.isBundled) {
                                 TvFocusableIconButton(
+                                    icon = Icons.Rounded.Edit,
+                                    contentDescription = "Edit List",
+                                    highlighted = editingSubId == sub.id,
+                                    onClick = {
+                                        editingSubId = sub.id
+                                        newListName = sub.name
+                                        newListUrl = sub.url
+                                    }
+                                )
+                                TvFocusableIconButton(
                                     icon = Icons.Rounded.Refresh,
                                     contentDescription = "Update List",
                                     onClick = { onRefreshSubscription(sub.id) }
@@ -303,7 +340,14 @@ fun AdBlockDialog(
                                     icon = Icons.Rounded.Delete,
                                     contentDescription = "Delete List",
                                     accentColor = TvColors.AccentDanger,
-                                    onClick = { onRemoveSubscription(sub.id) }
+                                    onClick = {
+                                        if (editingSubId == sub.id) {
+                                            editingSubId = null
+                                            newListName = ""
+                                            newListUrl = ""
+                                        }
+                                        onRemoveSubscription(sub.id)
+                                    }
                                 )
                             }
                         }

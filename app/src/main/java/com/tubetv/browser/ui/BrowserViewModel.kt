@@ -1,16 +1,17 @@
 package com.tubetv.browser.ui
 
 import android.app.Application
+import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tubetv.browser.adblock.AdBlockEngine
 import com.tubetv.browser.adblock.AdBlockStats
 import com.tubetv.browser.adblock.FilterListRepository
 import com.tubetv.browser.adblock.FilterListSubscription
-import com.tubetv.browser.browser.GeckoUiState
-import com.tubetv.browser.browser.TubeGeckoController
+import com.tubetv.browser.browser.TubeWebViewController
 import com.tubetv.browser.browser.VirtualCursorController
 import com.tubetv.browser.browser.VirtualCursorState
+import com.tubetv.browser.browser.WebViewUiState
 import com.tubetv.browser.data.AppSettings
 import com.tubetv.browser.data.Channel
 import com.tubetv.browser.data.ChannelCatalogHelper
@@ -21,13 +22,9 @@ import com.tubetv.browser.player.VideoStream
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import org.mozilla.geckoview.GeckoView
 
 sealed interface ActiveModal {
     data object None : ActiveModal
@@ -50,7 +47,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val channelRepository = ChannelRepository(application)
     val settingsRepository = SettingsRepository(application)
 
-    val geckoController = TubeGeckoController(
+    val webController = TubeWebViewController(
         context = application,
         adBlockEngine = adBlockEngine,
         onAutoPlayStream = { streams, pageTitle ->
@@ -74,20 +71,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val subscriptions: StateFlow<List<FilterListSubscription>> = filterListRepository.subscriptions
     val customRules: StateFlow<List<String>> = filterListRepository.customRules
     val isFilterBusy: StateFlow<Boolean> = filterListRepository.isBusy
-    val webUiState: StateFlow<GeckoUiState> = geckoController.uiState
-    val detectedStreams: StateFlow<List<VideoStream>> = geckoController.detectedStreams
+    val webUiState: StateFlow<WebViewUiState> = webController.uiState
+    val detectedStreams: StateFlow<List<VideoStream>> = webController.detectedStreams
     val cursorState: StateFlow<VirtualCursorState> = cursorController.state
 
-    val adBlockStats: StateFlow<AdBlockStats> = combine(
-        adBlockEngine.stats,
-        geckoController.uBlockBlockedStats
-    ) { engineStats, uboStats ->
-        AdBlockStats(
-            sessionBlocked = maxOf(engineStats.sessionBlocked, uboStats.first),
-            pageBlocked = maxOf(engineStats.pageBlocked, uboStats.second),
-            totalRules = engineStats.totalRules
-        )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, AdBlockStats())
+    val adBlockStats: StateFlow<AdBlockStats> = adBlockEngine.stats
 
     private val _isHomeScreen = MutableStateFlow(true)
     val isHomeScreen: StateFlow<Boolean> = _isHomeScreen.asStateFlow()
@@ -127,7 +115,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             filterListRepository.initialize()
             channelRepository.initialize()
-            syncUBlockToGecko()
+            filterListRepository.downloadMissingEnabled()
         }
         viewModelScope.launch {
             detectedStreams.collect { streams ->
@@ -160,14 +148,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun getOrCreateGeckoView(): GeckoView = geckoController.getOrCreateGeckoView()
+    fun getOrCreateWebView(): WebView = webController.getOrCreateWebView()
 
     fun openHomeScreen() {
         cursorController.clearHeldKeys()
         _playerSession.value = null
         _channelDrawerOpen.value = false
         hideTopBar()
-        geckoController.pauseMediaInPage()
+        webController.pauseMediaInPage()
         _isHomeScreen.value = true
     }
 
@@ -178,7 +166,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _playerSession.value = null
         hideTopBar()
         applyEffectiveOptions(channel, settings.value)
-        geckoController.loadUrl(channel.url)
+        webController.loadUrl(channel.url)
         showChannelBanner(channel)
     }
 
@@ -206,16 +194,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _playerSession.value = null
         hideTopBar()
         applyEffectiveOptions(null, settings.value)
-        geckoController.loadUrl(target)
+        webController.loadUrl(target)
     }
 
     fun openStreamInNativePlayer() {
         val streams = detectedStreams.value
         if (streams.isEmpty()) {
-            showToast("No direct stream found; GeckoView handles MSE playback natively")
+            showToast("No direct stream found; WebView handles MSE playback natively")
             return
         }
-        geckoController.pauseMediaInPage()
+        webController.pauseMediaInPage()
         launchPlayerFromStreams(streams, webUiState.value.title)
     }
 
@@ -240,16 +228,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeNativePlayerAndGoBack() {
         _playerSession.value = null
-        geckoController.pauseMediaInPage()
-        if (geckoController.uiState.value.canGoBack) {
-            geckoController.goBack()
+        webController.pauseMediaInPage()
+        if (webController.uiState.value.canGoBack) {
+            webController.goBack()
         } else {
-            geckoController.suppressAutoLaunchForCurrentPage()
+            webController.suppressAutoLaunchForCurrentPage()
         }
     }
 
     fun closeNativePlayerStayOnPage() {
-        geckoController.suppressAutoLaunchForCurrentPage()
+        webController.suppressAutoLaunchForCurrentPage()
         _playerSession.value = null
     }
 
@@ -353,13 +341,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         settingsRepository.update(transform)
         applyEffectiveOptions(_activeChannel.value, settings.value)
-        syncUBlockToGecko()
     }
 
     fun toggleFilterSubscription(id: String, enabled: Boolean) {
         viewModelScope.launch {
             filterListRepository.toggleSubscription(id, enabled)
-            syncUBlockToGecko()
         }
     }
 
@@ -367,10 +353,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val res = filterListRepository.addSubscription(name, url)
             res.onSuccess { sub ->
-                syncUBlockToGecko()
                 showToast("Added filter list: ${sub.name}")
             }.onFailure { err ->
                 showToast("Failed: ${err.message}")
+            }
+        }
+    }
+
+    fun editFilterSubscription(id: String, name: String, url: String) {
+        viewModelScope.launch {
+            val res = filterListRepository.editSubscription(id, name, url)
+            res.onSuccess { sub ->
+                showToast("Updated filter list: ${sub.name} (${sub.ruleCount} rules)")
+            }.onFailure { err ->
+                showToast("Edit failed: ${err.message}")
             }
         }
     }
@@ -379,7 +375,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val res = filterListRepository.updateSubscription(id)
             res.onSuccess { count ->
-                syncUBlockToGecko()
                 showToast("Updated list ($count rules)")
             }.onFailure { err ->
                 showToast("Update failed: ${err.message}")
@@ -390,23 +385,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun refreshAllFilters() {
         viewModelScope.launch {
             filterListRepository.updateAllEnabled()
-            geckoController.triggerUBlockUpdate()
-            syncUBlockToGecko()
-            showToast("uBlock Origin filter lists updated")
+            showToast("Filter lists updated")
         }
     }
 
     fun removeFilterSubscription(id: String) {
         viewModelScope.launch {
             filterListRepository.removeSubscription(id)
-            syncUBlockToGecko()
         }
     }
 
     fun addCustomAdRule(rule: String) {
         viewModelScope.launch {
             filterListRepository.addCustomRule(rule)
-            syncUBlockToGecko()
             showToast("Added rule: ${rule.trim()}")
         }
     }
@@ -414,12 +405,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun removeCustomAdRule(rule: String) {
         viewModelScope.launch {
             filterListRepository.removeCustomRule(rule)
-            syncUBlockToGecko()
         }
     }
 
     fun clearPrivateDataNow() {
-        geckoController.clearPrivateData()
+        webController.clearPrivateData()
         showToast("Cleared cookies, cache, and history")
     }
 
@@ -430,24 +420,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             delay(2800L)
             _toastMessage.value = null
         }
-    }
-
-    private fun syncUBlockToGecko() {
-        val effectiveAdBlock = settings.value.adBlockGlobalEnabled &&
-            (_activeChannel.value?.adBlockEnabled ?: true)
-        val (stockKeys, externalUrls, customFilters) = filterListRepository.buildUBlockSyncPayload()
-        geckoController.syncUBlockConfig(
-            enabled = effectiveAdBlock,
-            stockKeys = stockKeys,
-            externalUrls = externalUrls,
-            customRules = customFilters
-        )
-        val (blockedDomains, thirdPartyDomains) = filterListRepository.buildHelperBlocklists()
-        geckoController.syncHelperAdBlock(
-            enabled = effectiveAdBlock,
-            domains = blockedDomains,
-            thirdPartyDomains = thirdPartyDomains
-        )
     }
 
     private fun showChannelBanner(channel: Channel) {
@@ -464,7 +436,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val desktop = channel?.desktopMode ?: true
         val adBlock = appSettings.adBlockGlobalEnabled && (channel?.adBlockEnabled ?: true)
         val autoNative = appSettings.autoNativePlayer && (channel?.autoNativePlayer ?: true)
-        geckoController.applyChannelOptions(
+        webController.applyChannelOptions(
             desktopMode = desktop,
             adBlockEnabled = adBlock,
             autoNativePlayer = autoNative
@@ -473,9 +445,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         if (settings.value.clearDataOnExit) {
-            geckoController.clearPrivateData()
+            webController.clearPrivateData()
         }
-        geckoController.destroy()
+        webController.destroy()
         super.onCleared()
     }
 }

@@ -84,10 +84,10 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 6. GeckoView HTML5 fullscreen video fallback
-        if (viewModel.geckoController.uiState.value.isFullscreen) {
+        // 6. HTML5 fullscreen video fallback
+        if (viewModel.webController.uiState.value.customFullscreenView != null) {
             if (isDown && code == KeyEvent.KEYCODE_BACK) {
-                viewModel.geckoController.exitFullScreen()
+                viewModel.webController.exitCustomFullscreen()
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        // 8. When TopBar is visible, BACK returns immediately to GeckoView; D-pad moves between rows
+        // 8. When TopBar is visible, BACK returns immediately to WebView; D-pad moves between rows
         if (viewModel.topBarVisible.value) {
             if (isDown && code == KeyEvent.KEYCODE_BACK) {
                 viewModel.hideTopBar()
@@ -113,21 +113,19 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // 9. GeckoView is active: BACK navigates history or returns to Channel Homepage
+        // 9. WebView is active: BACK navigates history or returns to Channel Homepage
         if (isDown && code == KeyEvent.KEYCODE_BACK) {
-            if (!viewModel.geckoController.goBack()) {
+            if (!viewModel.webController.goBack()) {
                 viewModel.openHomeScreen()
             }
             return true
         }
 
-        // 10. Mouse Cursor Mode (default) intercepts D-pad/Center for smooth GeckoView pointer
+        // 10. Mouse Cursor Mode (default) intercepts D-pad/Center for smooth WebView pointer
         if (viewModel.cursorModeEnabled.value) {
-            val gv = viewModel.getOrCreateGeckoView()
-            val session = viewModel.geckoController.getOrCreateSession()
-            val scrollY = viewModel.geckoController.uiState.value.scrollY
+            val wv = viewModel.getOrCreateWebView()
             val hasPlayHotspot = viewModel.detectedStreams.value.isNotEmpty()
-            if (viewModel.cursorController.handleKeyEvent(event, gv, session, scrollY, hasPlayHotspot = hasPlayHotspot)) {
+            if (viewModel.cursorController.handleKeyEvent(event, wv, hasPlayHotspot = hasPlayHotspot)) {
                 return true
             }
         }

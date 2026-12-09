@@ -122,6 +122,54 @@ class FilterListRepository(
         }
     }
 
+    suspend fun editSubscription(id: String, newName: String, rawUrl: String): Result<FilterListSubscription> {
+        val existing = _subscriptions.value.firstOrNull { it.id == id }
+            ?: return Result.failure(IllegalArgumentException("Filter list not found"))
+        if (existing.isBundled) {
+            return Result.failure(IllegalArgumentException("Built-in list cannot be modified"))
+        }
+        val normalizedUrl = normalizeUrl(rawUrl)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid http(s) filter list URL"))
+
+        val cleanName = newName.trim().ifEmpty {
+            normalizedUrl.substringAfter("://").substringBefore('/')
+        }
+        val urlChanged = normalizedUrl != existing.url
+
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (urlChanged) {
+                    listFileFor(id).delete()
+                }
+                val updated = _subscriptions.value.map { sub ->
+                    if (sub.id == id) {
+                        sub.copy(
+                            name = cleanName,
+                            url = normalizedUrl,
+                            lastError = null
+                        )
+                    } else sub
+                }
+                _subscriptions.value = updated
+                saveSubscriptionsToDisk(updated)
+            }
+        }
+
+        val downloadResult = updateSubscription(id)
+        return downloadResult.map {
+            _subscriptions.value.firstOrNull { it.id == id } ?: existing.copy(name = cleanName, url = normalizedUrl)
+        }
+    }
+
+    suspend fun downloadMissingEnabled() {
+        val missing = _subscriptions.value.filter {
+            it.isEnabled && !it.isBundled && !listFileFor(it.id).exists()
+        }
+        for (sub in missing) {
+            updateSubscription(sub.id)
+        }
+    }
+
     suspend fun removeSubscription(id: String) {
         withContext(Dispatchers.IO) {
             mutex.withLock {

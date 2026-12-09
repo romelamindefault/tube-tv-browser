@@ -60,7 +60,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
     val effectiveAdBlock = settings.adBlockGlobalEnabled && (activeChannel?.adBlockEnabled ?: true)
 
     LaunchedEffect(isHomeScreen, playerSession != null) {
-        viewModel.geckoController.setSessionActive(!isHomeScreen && playerSession == null)
+        viewModel.webController.setActive(!isHomeScreen && playerSession == null)
     }
 
     Box(
@@ -71,11 +71,11 @@ fun MainScreen(viewModel: BrowserViewModel) {
                 viewModel.cursorController.updateViewport(size.width, size.height)
             }
     ) {
-        // 1. Mozilla GeckoView engine surface
+        // 1. Android WebView engine surface
         AndroidView(
-            factory = { viewModel.getOrCreateGeckoView() },
-            update = { gv ->
-                gv.visibility = if (isHomeScreen || playerSession != null) View.INVISIBLE else View.VISIBLE
+            factory = { viewModel.getOrCreateWebView() },
+            update = { wv ->
+                wv.visibility = if (isHomeScreen || playerSession != null) View.INVISIBLE else View.VISIBLE
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -97,11 +97,11 @@ fun MainScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // 3. Corner Menu/Home hotspot pill + classic Mouse Cursor overlay inside GeckoView
+        // 3. Corner Menu/Home hotspot pill + classic Mouse Cursor overlay inside WebView
         val showCursor = !isHomeScreen &&
             cursorModeEnabled &&
             playerSession == null &&
-            !webState.isFullscreen &&
+            webState.customFullscreenView == null &&
             !drawerOpen &&
             !topBarVisible &&
             activeModal == ActiveModal.None
@@ -157,9 +157,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
             cursorModeEnabled = cursorModeEnabled,
             onOpenHome = { viewModel.openHomeScreen() },
             onOpenChannels = { viewModel.toggleChannelDrawer(true) },
-            onBack = { viewModel.geckoController.goBack() },
-            onForward = { viewModel.geckoController.goForward() },
-            onReload = { viewModel.geckoController.reload() },
+            onBack = { viewModel.webController.goBack() },
+            onForward = { viewModel.webController.goForward() },
+            onReload = { viewModel.webController.reload() },
             onOpenUrlInput = { viewModel.openModal(ActiveModal.UrlInput) },
             onPlayStream = { viewModel.openStreamInNativePlayer() },
             onToggleCursorMode = { viewModel.toggleCursorMode() },
@@ -235,6 +235,18 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
+        // 6b. HTML5 Fullscreen fallback view (if MSE video isn't handled by ExoPlayer)
+        webState.customFullscreenView?.let { fsView ->
+            if (playerSession == null) {
+                AndroidView(
+                    factory = { fsView },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                )
+            }
+        }
+
         // 7. Fullscreen Highest-Quality Native Video Player
         playerSession?.let { session ->
             NativeVideoPlayer(
@@ -279,6 +291,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
                     },
                     onAddSubscription = { name, url ->
                         viewModel.addFilterSubscription(name, url)
+                    },
+                    onEditSubscription = { id, name, url ->
+                        viewModel.editFilterSubscription(id, name, url)
                     },
                     onRefreshSubscription = { id ->
                         viewModel.refreshFilterSubscription(id)
