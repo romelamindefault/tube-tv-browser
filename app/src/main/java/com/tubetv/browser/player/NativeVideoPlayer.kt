@@ -104,7 +104,9 @@ fun NativeVideoPlayer(
     channelName: String,
     useTextureSurface: Boolean,
     onToggleTextureSurface: () -> Unit,
-    onCloseToWebView: () -> Unit,
+    onManualQualitySelected: () -> Unit,
+    onBackClose: () -> Unit,
+    onStayOnPage: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
     modifier: Modifier = Modifier
@@ -132,7 +134,7 @@ fun NativeVideoPlayer(
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     val speeds = remember { listOf(0.5f, 1f, 1.25f, 1.5f, 2f) }
 
-    var selectedQuality by remember(session) {
+    var selectedQuality by remember(session.primaryStream.url) {
         mutableStateOf<QualityOption>(
             if (session.defaultHighestQuality) {
                 QualityOption.AutoHighest
@@ -141,8 +143,8 @@ fun NativeVideoPlayer(
             }
         )
     }
-    var availableAdaptiveTracks by remember(session) { mutableStateOf<List<QualityOption.AdaptiveTrack>>(emptyList()) }
-    var currentTracksSnapshot by remember(session) { mutableStateOf<Tracks?>(null) }
+    var availableAdaptiveTracks by remember(session.primaryStream.url) { mutableStateOf<List<QualityOption.AdaptiveTrack>>(emptyList()) }
+    var currentTracksSnapshot by remember(session.primaryStream.url) { mutableStateOf<Tracks?>(null) }
 
     val qualityOptions = remember(availableAdaptiveTracks, session.variantStreams) {
         buildList {
@@ -191,7 +193,7 @@ fun NativeVideoPlayer(
             }
     }
 
-    val exoPlayer = remember(session) {
+    val exoPlayer = remember(session.primaryStream.url) {
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderersFactory)
@@ -307,6 +309,7 @@ fun NativeVideoPlayer(
 
     fun applyQuality(option: QualityOption) {
         selectedQuality = option
+        onManualQualitySelected()
         when (option) {
             is QualityOption.AutoHighest -> {
                 trackSelector.parameters = trackSelector.buildUponParameters()
@@ -379,7 +382,7 @@ fun NativeVideoPlayer(
                             true
                         }
                         else -> {
-                            onCloseToWebView()
+                            onBackClose()
                             true
                         }
                     }
@@ -494,8 +497,8 @@ fun NativeVideoPlayer(
                     fontSize = 14.sp
                 )
                 TvFocusableButton(
-                    text = "Play in Browser Instead",
-                    onClick = onCloseToWebView
+                    text = "Back to Channels",
+                    onClick = onBackClose
                 )
             }
         }
@@ -559,9 +562,9 @@ fun NativeVideoPlayer(
                         }
 
                         TvFocusableButton(
-                            text = "Back to Browser",
+                            text = "Back",
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            onClick = onCloseToWebView
+                            onClick = onBackClose
                         )
                     }
                 }
@@ -678,9 +681,9 @@ fun NativeVideoPlayer(
                             )
 
                             TvFocusableButton(
-                                text = "Browser",
+                                text = "Watch Page",
                                 icon = Icons.Rounded.Web,
-                                onClick = onCloseToWebView
+                                onClick = onStayOnPage
                             )
                         }
                     }

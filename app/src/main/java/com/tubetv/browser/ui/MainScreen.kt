@@ -236,7 +236,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
                     viewModel.updateSettings { it.copy(useTextureVideoSurface = next) }
                     viewModel.showToast(if (next) "Switched to Texture video surface" else "Switched to SurfaceView")
                 },
-                onCloseToWebView = { viewModel.closeNativePlayer() },
+                onManualQualitySelected = { viewModel.markManualQualitySelected() },
+                onBackClose = { viewModel.closeNativePlayerAndGoBack() },
+                onStayOnPage = { viewModel.closeNativePlayerStayOnPage() },
                 onPrevChannel = { viewModel.zapPrevChannel() },
                 onNextChannel = { viewModel.zapNextChannel() }
             )

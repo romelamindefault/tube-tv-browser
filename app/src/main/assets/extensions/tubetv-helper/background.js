@@ -189,8 +189,8 @@
 
                     const mime = normalizeMimeFromContentType(ct);
                     if (!mime) return;
-                    // Ignore tiny < 300 KB MP4 hover previews
-                    if (mime === 'video/mp4' && contentLen > 0 && contentLen < 300 * 1024) return;
+                    // Ignore < 1.5 MB MP4 hover previews on channel grids
+                    if (mime === 'video/mp4' && contentLen > 0 && contentLen < 1500 * 1024) return;
 
                     const headers = requestHeadersById.get(details.requestId) || {};
                     postToNative({
@@ -199,6 +199,7 @@
                         label: '',
                         title: '',
                         mimeType: mime,
+                        contentLength: contentLen > 0 ? contentLen : 0,
                         isPlay: false,
                         headers: headers
                     });

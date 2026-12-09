@@ -113,12 +113,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var bannerJob: Job? = null
     private var topBarHideJob: Job? = null
     private var toastJob: Job? = null
+    private var playerLaunchedAtMs: Long = 0L
+    private var userManuallyPickedQuality: Boolean = false
 
     init {
         viewModelScope.launch {
             filterListRepository.initialize()
             channelRepository.initialize()
             syncUBlockToGecko()
+        }
+        viewModelScope.launch {
+            detectedStreams.collect { streams ->
+                val current = _playerSession.value ?: return@collect
+                if (streams.isEmpty()) return@collect
+                val best = streams.first()
+                val withinUpgradeWindow = (System.currentTimeMillis() - playerLaunchedAtMs) <= 3000L
+                val shouldUpgradePrimary = withinUpgradeWindow &&
+                    !userManuallyPickedQuality &&
+                    settings.value.defaultHighestQuality &&
+                    best.url != current.primaryStream.url &&
+                    (
+                        (best.isAdaptive && !current.primaryStream.isAdaptive) ||
+                        (best.isAdaptive && best.heightPx == 0 && current.primaryStream.heightPx > 0) ||
+                        (best.heightPx > current.primaryStream.heightPx)
+                    )
+                _playerSession.value = current.copy(
+                    primaryStream = if (shouldUpgradePrimary) best else current.primaryStream,
+                    variantStreams = streams
+                )
+            }
         }
     }
 
@@ -182,6 +205,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun launchPlayerFromStreams(streams: List<VideoStream>, title: String) {
         val primary = streams.firstOrNull() ?: return
+        playerLaunchedAtMs = System.currentTimeMillis()
+        userManuallyPickedQuality = false
         _playerSession.value = PlayerSession(
             title = primary.title ?: title.ifBlank { _activeChannel.value?.name ?: "Video" },
             primaryStream = primary,
@@ -190,7 +215,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun closeNativePlayer() {
+    fun markManualQualitySelected() {
+        userManuallyPickedQuality = true
+    }
+
+    fun closeNativePlayerAndGoBack() {
+        _playerSession.value = null
+        geckoController.pauseMediaInPage()
+        if (geckoController.uiState.value.canGoBack) {
+            geckoController.goBack()
+        } else {
+            geckoController.suppressAutoLaunchForCurrentPage()
+        }
+    }
+
+    fun closeNativePlayerStayOnPage() {
+        geckoController.suppressAutoLaunchForCurrentPage()
         _playerSession.value = null
     }
 
