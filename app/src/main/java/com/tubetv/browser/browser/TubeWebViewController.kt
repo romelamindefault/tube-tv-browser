@@ -47,8 +47,7 @@ data class WebViewUiState(
  */
 class TubeWebViewController(
     private val context: Context,
-    private val adBlockEngine: AdBlockEngine,
-    private val onAutoPlayStream: (List<VideoStream>, String) -> Boolean
+    private val adBlockEngine: AdBlockEngine
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val streamCollection = StreamCollection()
@@ -58,6 +57,9 @@ class TubeWebViewController(
 
     private val _detectedStreams = MutableStateFlow<List<VideoStream>>(emptyList())
     val detectedStreams: StateFlow<List<VideoStream>> = _detectedStreams.asStateFlow()
+
+    private val _pageGeneration = MutableStateFlow(0)
+    val pageGeneration: StateFlow<Int> = _pageGeneration.asStateFlow()
 
     @Volatile
     var currentPageUrl: String = ""
@@ -74,12 +76,7 @@ class TubeWebViewController(
 
     private var webView: WebView? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var lastAutoLaunchedUrl: String? = null
-    private var lastAutoLaunchAtMs: Long = 0L
     private var lastPageKey: String = ""
-    private var autoLaunchedForCurrentPage: Boolean = false
-    private var pendingPlayTitle: String = ""
-    private var autoLaunchRunnable: Runnable? = null
     private var trustedTapCountForPage: Int = 0
     private var lastTrustedTapAtMs: Long = 0L
 
@@ -141,20 +138,19 @@ class TubeWebViewController(
         val url = rawUrl.trim()
         if (url.isEmpty()) return
         currentPageUrl = url
-        lastPageKey = normalizePageKey(url)
-        autoLaunchedForCurrentPage = false
-        trustedTapCountForPage = 0
-        cancelAutoLaunch()
-        streamCollection.clear()
-        _detectedStreams.value = emptyList()
-        adBlockEngine.resetPageBlockedCount()
-        lastAutoLaunchedUrl = null
-        getOrCreateWebView().loadUrl(url)
+        val wv = getOrCreateWebView()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            beginNewPage(url)
+            wv.loadUrl(url)
+        } else {
+            mainHandler.post {
+                beginNewPage(url)
+                wv.loadUrl(url)
+            }
+        }
     }
 
-    fun suppressAutoLaunchForCurrentPage() {
-        autoLaunchedForCurrentPage = true
-        cancelAutoLaunch()
+    fun suppressAutoNudgeForCurrentPage() {
         mainHandler.post {
             webView?.evaluateJavascript(
                 "window.__tubeTvSuppressAuto && window.__tubeTvSuppressAuto();",
@@ -163,9 +159,24 @@ class TubeWebViewController(
         }
     }
 
-    private fun cancelAutoLaunch() {
-        autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
-        autoLaunchRunnable = null
+    private fun beginNewPage(url: String, clearWebRescan: Boolean = false) {
+        currentPageUrl = url
+        lastPageKey = normalizePageKey(url)
+        trustedTapCountForPage = 0
+        _pageGeneration.value = _pageGeneration.value + 1
+        streamCollection.clear()
+        _detectedStreams.value = emptyList()
+        adBlockEngine.resetPageBlockedCount()
+        if (clearWebRescan) {
+            webView?.evaluateJavascript("window.__tubeTvRescan && window.__tubeTvRescan();", null)
+        }
+    }
+
+    private fun publishDetectedStream(stream: VideoStream) {
+        mainHandler.post {
+            val updated = streamCollection.add(stream)
+            _detectedStreams.value = updated
+        }
     }
 
     fun setActive(active: Boolean) {
@@ -181,8 +192,14 @@ class TubeWebViewController(
     }
 
     fun reload() {
-        autoLaunchedForCurrentPage = false
-        cancelAutoLaunch()
+        val url = currentPageUrl.ifBlank { webView?.url.orEmpty() }
+        if (url.isNotBlank()) {
+            beginNewPage(url)
+        } else {
+            _pageGeneration.value = _pageGeneration.value + 1
+            streamCollection.clear()
+            _detectedStreams.value = emptyList()
+        }
         webView?.reload()
     }
 
@@ -233,46 +250,12 @@ class TubeWebViewController(
     }
 
     fun destroy() {
-        cancelAutoLaunch()
         webView?.apply {
             stopLoading()
             removeJavascriptInterface(PageScripts.JS_BRIDGE_NAME)
             destroy()
         }
         webView = null
-    }
-
-    private fun scheduleAutoNativeLaunch(title: String) {
-        if (!effectiveAutoNativePlayer || autoLaunchedForCurrentPage) return
-        if (title.isNotBlank()) pendingPlayTitle = title
-        if (autoLaunchRunnable != null) return
-
-        val task = Runnable {
-            autoLaunchRunnable = null
-            val sorted = streamCollection.getSorted()
-            if (sorted.isNotEmpty() && effectiveAutoNativePlayer && !autoLaunchedForCurrentPage) {
-                if (launchBestNativePlayer(sorted, pendingPlayTitle)) {
-                    autoLaunchedForCurrentPage = true
-                }
-            }
-        }
-        autoLaunchRunnable = task
-        mainHandler.postDelayed(task, 300L)
-    }
-
-    private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String): Boolean {
-        val best = sorted.firstOrNull() ?: return false
-        val now = System.currentTimeMillis()
-        if (best.url != lastAutoLaunchedUrl || (now - lastAutoLaunchAtMs) > 2500L) {
-            val launched = onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
-            if (launched) {
-                lastAutoLaunchedUrl = best.url
-                lastAutoLaunchAtMs = now
-                pauseMediaInPage()
-            }
-            return launched
-        }
-        return false
     }
 
     private fun normalizePageKey(url: String?): String {
@@ -300,15 +283,7 @@ class TubeWebViewController(
     private fun createWebViewClient(): WebViewClient = object : WebViewClient() {
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            currentPageUrl = url
-            lastPageKey = normalizePageKey(url)
-            autoLaunchedForCurrentPage = false
-            trustedTapCountForPage = 0
-            cancelAutoLaunch()
-            streamCollection.clear()
-            _detectedStreams.value = emptyList()
-            adBlockEngine.resetPageBlockedCount()
-            lastAutoLaunchedUrl = null
+            beginNewPage(url)
 
             _uiState.value = _uiState.value.copy(
                 url = url,
@@ -323,14 +298,7 @@ class TubeWebViewController(
             currentPageUrl = url
             val newKey = normalizePageKey(url)
             if (newKey.isNotEmpty() && newKey != lastPageKey) {
-                lastPageKey = newKey
-                autoLaunchedForCurrentPage = false
-                trustedTapCountForPage = 0
-                cancelAutoLaunch()
-                streamCollection.clear()
-                _detectedStreams.value = emptyList()
-                lastAutoLaunchedUrl = null
-                view.evaluateJavascript("window.__tubeTvRescan && window.__tubeTvRescan();", null)
+                beginNewPage(url, clearWebRescan = true)
             }
             _uiState.value = _uiState.value.copy(
                 url = url,
@@ -404,13 +372,7 @@ class TubeWebViewController(
             val headers = buildHeaders(request.requestHeaders, reqUrl, currentPageUrl)
             val stream = VideoQualityParser.inspectNetworkUrl(reqUrl, headers)
             if (stream != null) {
-                val updated = streamCollection.add(stream)
-                mainHandler.post {
-                    _detectedStreams.value = updated
-                    if (effectiveAutoNativePlayer && !autoLaunchedForCurrentPage) {
-                        scheduleAutoNativeLaunch(_uiState.value.title)
-                    }
-                }
+                publishDetectedStream(stream)
             }
             return null
         }
@@ -426,10 +388,6 @@ class TubeWebViewController(
             )
             if (newProgress >= 40) {
                 view.evaluateJavascript(PageScripts.TUBE_HELPER_JS, null)
-            view.evaluateJavascript(
-                "window.__tubeTvOnPageFinished && window.__tubeTvOnPageFinished();",
-                null
-            )
             }
         }
 
@@ -504,19 +462,13 @@ class TubeWebViewController(
                 fromNetwork = false
             ) ?: return
 
-            val sorted = streamCollection.add(stream)
-            mainHandler.post {
-                _detectedStreams.value = sorted
-                if (effectiveAutoNativePlayer && !autoLaunchedForCurrentPage) {
-                    scheduleAutoNativeLaunch(title.ifBlank { _uiState.value.title })
-                }
-            }
+            publishDetectedStream(stream)
         }
 
         @JavascriptInterface
         fun requestTrustedTap(normX: Float, normY: Float) {
             mainHandler.post {
-                if (!effectiveAutoNativePlayer || autoLaunchedForCurrentPage) return@post
+                if (!effectiveAutoNativePlayer) return@post
                 if (normX !in 0.05f..0.95f || normY !in 0.05f..0.95f) return@post
                 if (trustedTapCountForPage >= 3) return@post
                 val nowMs = System.currentTimeMillis()

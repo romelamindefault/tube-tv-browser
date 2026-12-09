@@ -49,15 +49,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val webController = TubeWebViewController(
         context = application,
-        adBlockEngine = adBlockEngine,
-        onAutoPlayStream = { streams, pageTitle ->
-            if (_isHomeScreen.value) {
-                false
-            } else {
-                launchPlayerFromStreams(streams, pageTitle)
-                true
-            }
-        }
+        adBlockEngine = adBlockEngine
     )
 
     val cursorController = VirtualCursorController(
@@ -107,6 +99,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var bannerJob: Job? = null
     private var topBarHideJob: Job? = null
     private var toastJob: Job? = null
+    private var autoLaunchJob: Job? = null
+    private var suppressedPageGen: Int = -1
     private var playerLaunchedAtMs: Long = 0L
     private var userManuallyPickedQuality: Boolean = false
 
@@ -118,32 +112,65 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             filterListRepository.downloadMissingEnabled()
         }
         viewModelScope.launch {
+            webController.pageGeneration.collect {
+                autoLaunchJob?.cancel()
+            }
+        }
+        viewModelScope.launch {
             detectedStreams.collect { streams ->
-                val current = _playerSession.value ?: return@collect
                 if (streams.isEmpty()) return@collect
-                val best = streams.first()
-                val withinUpgradeWindow = (System.currentTimeMillis() - playerLaunchedAtMs) <= 4000L
-                val enrichedSameUrl = best.url == current.primaryStream.url &&
-                    best.fromNetwork &&
-                    (!current.primaryStream.fromNetwork || best.headers.size > current.primaryStream.headers.size)
-                val shouldUpgradePrimary = withinUpgradeWindow &&
-                    !userManuallyPickedQuality &&
-                    settings.value.defaultHighestQuality &&
-                    (
-                        enrichedSameUrl ||
-                            (
-                                best.url != current.primaryStream.url && (
-                                    (best.fromNetwork && !current.primaryStream.fromNetwork) ||
-                                    (best.isAdaptive && !current.primaryStream.isAdaptive) ||
-                                    (best.isAdaptive && best.heightPx == 0 && current.primaryStream.heightPx > 0) ||
-                                    (best.heightPx > current.primaryStream.heightPx)
+                val current = _playerSession.value
+                if (current != null) {
+                    val best = streams.first()
+                    val withinUpgradeWindow = (System.currentTimeMillis() - playerLaunchedAtMs) <= 4000L
+                    val enrichedSameUrl = best.url == current.primaryStream.url &&
+                        best.fromNetwork &&
+                        (!current.primaryStream.fromNetwork || best.headers.size > current.primaryStream.headers.size)
+                    val shouldUpgradePrimary = withinUpgradeWindow &&
+                        !userManuallyPickedQuality &&
+                        settings.value.defaultHighestQuality &&
+                        (
+                            enrichedSameUrl ||
+                                (
+                                    best.url != current.primaryStream.url && (
+                                        (best.fromNetwork && !current.primaryStream.fromNetwork) ||
+                                        (best.isAdaptive && !current.primaryStream.isAdaptive) ||
+                                        (best.isAdaptive && best.heightPx == 0 && current.primaryStream.heightPx > 0) ||
+                                        (best.heightPx > current.primaryStream.heightPx)
+                                    )
                                 )
-                            )
+                        )
+                    _playerSession.value = current.copy(
+                        primaryStream = if (shouldUpgradePrimary) best else current.primaryStream,
+                        variantStreams = streams
                     )
-                _playerSession.value = current.copy(
-                    primaryStream = if (shouldUpgradePrimary) best else current.primaryStream,
-                    variantStreams = streams
-                )
+                    return@collect
+                }
+
+                val pageGen = webController.pageGeneration.value
+                val autoEnabled = settings.value.autoNativePlayer && (_activeChannel.value?.autoNativePlayer ?: true)
+                if (!_isHomeScreen.value && autoEnabled && suppressedPageGen != pageGen) {
+                    scheduleAutoLaunchFromDetectedStreams(pageGen)
+                }
+            }
+        }
+    }
+
+    private fun scheduleAutoLaunchFromDetectedStreams(targetPageGen: Int) {
+        if (autoLaunchJob?.isActive == true) return
+        autoLaunchJob = viewModelScope.launch {
+            delay(250L)
+            val latest = detectedStreams.value
+            val autoEnabled = settings.value.autoNativePlayer && (_activeChannel.value?.autoNativePlayer ?: true)
+            if (latest.isNotEmpty() &&
+                !_isHomeScreen.value &&
+                _playerSession.value == null &&
+                webController.pageGeneration.value == targetPageGen &&
+                suppressedPageGen != targetPageGen &&
+                autoEnabled
+            ) {
+                webController.pauseMediaInPage()
+                launchPlayerFromStreams(latest, webUiState.value.title)
             }
         }
     }
@@ -151,6 +178,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun getOrCreateWebView(): WebView = webController.getOrCreateWebView()
 
     fun openHomeScreen() {
+        autoLaunchJob?.cancel()
         cursorController.clearHeldKeys()
         _playerSession.value = null
         _channelDrawerOpen.value = false
@@ -160,6 +188,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectChannel(channel: Channel) {
+        autoLaunchJob?.cancel()
         _isHomeScreen.value = false
         _activeChannel.value = channel
         _channelDrawerOpen.value = false
@@ -181,6 +210,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadCustomUrl(rawInput: String) {
+        autoLaunchJob?.cancel()
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
         val target = if (!trimmed.contains(' ') && (trimmed.contains('.') || trimmed.startsWith("http", true))) {
@@ -227,17 +257,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeNativePlayerAndGoBack() {
+        autoLaunchJob?.cancel()
+        suppressedPageGen = webController.pageGeneration.value
         _playerSession.value = null
         webController.pauseMediaInPage()
         if (webController.uiState.value.canGoBack) {
             webController.goBack()
         } else {
-            webController.suppressAutoLaunchForCurrentPage()
+            webController.suppressAutoNudgeForCurrentPage()
         }
     }
 
     fun closeNativePlayerStayOnPage() {
-        webController.suppressAutoLaunchForCurrentPage()
+        autoLaunchJob?.cancel()
+        suppressedPageGen = webController.pageGeneration.value
+        webController.suppressAutoNudgeForCurrentPage()
         _playerSession.value = null
     }
 

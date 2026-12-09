@@ -29,20 +29,29 @@ class SettingsRepository(context: Context) {
             .apply()
     }
 
-    private fun readSettings(): AppSettings = AppSettings(
-        adBlockGlobalEnabled = prefs.getBoolean(KEY_ADBLOCK_GLOBAL, true),
-        autoNativePlayer = prefs.getBoolean(KEY_AUTO_NATIVE_PLAYER, true),
-        defaultHighestQuality = prefs.getBoolean(KEY_DEFAULT_HIGHEST_QUALITY, true),
-        incognitoMode = prefs.getBoolean(KEY_INCOGNITO_MODE, true),
-        clearDataOnExit = prefs.getBoolean(KEY_CLEAR_DATA_ON_EXIT, true),
-        defaultCursorMode = prefs.getBoolean(KEY_DEFAULT_CURSOR_MODE, true),
-        useTextureVideoSurface = prefs.getBoolean(KEY_USE_TEXTURE_SURFACE, false)
-    )
+    private fun readSettings(): AppSettings {
+        if (!prefs.getBoolean(KEY_AUTO_NATIVE_MIGRATED_V3, false)) {
+            prefs.edit()
+                .putBoolean(KEY_AUTO_NATIVE_PLAYER, true)
+                .putBoolean(KEY_AUTO_NATIVE_MIGRATED_V3, true)
+                .apply()
+        }
+        return AppSettings(
+            adBlockGlobalEnabled = prefs.getBoolean(KEY_ADBLOCK_GLOBAL, true),
+            autoNativePlayer = prefs.getBoolean(KEY_AUTO_NATIVE_PLAYER, true),
+            defaultHighestQuality = prefs.getBoolean(KEY_DEFAULT_HIGHEST_QUALITY, true),
+            incognitoMode = prefs.getBoolean(KEY_INCOGNITO_MODE, true),
+            clearDataOnExit = prefs.getBoolean(KEY_CLEAR_DATA_ON_EXIT, true),
+            defaultCursorMode = prefs.getBoolean(KEY_DEFAULT_CURSOR_MODE, true),
+            useTextureVideoSurface = prefs.getBoolean(KEY_USE_TEXTURE_SURFACE, false)
+        )
+    }
 
     companion object {
         private const val PREFS_NAME = "tubetv_settings"
         private const val KEY_ADBLOCK_GLOBAL = "adblock_global"
         private const val KEY_AUTO_NATIVE_PLAYER = "auto_native_player"
+        private const val KEY_AUTO_NATIVE_MIGRATED_V3 = "auto_native_migrated_v3"
         private const val KEY_DEFAULT_HIGHEST_QUALITY = "default_highest_quality"
         private const val KEY_INCOGNITO_MODE = "incognito_mode"
         private const val KEY_CLEAR_DATA_ON_EXIT = "clear_data_on_exit"
