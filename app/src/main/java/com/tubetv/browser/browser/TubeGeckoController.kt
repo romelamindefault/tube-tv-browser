@@ -26,6 +26,7 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
@@ -73,6 +74,7 @@ class TubeGeckoController(
 
     private var geckoView: GeckoView? = null
     private var geckoSession: GeckoSession? = null
+    private var activeMediaSession: MediaSession? = null
 
     private var uBlockExt: WebExtension? = null
     private var uBlockPort: WebExtension.Port? = null
@@ -87,6 +89,7 @@ class TubeGeckoController(
     private var lastAutoLaunchAtMs: Long = 0L
     private var pendingPlayTitle: String = ""
     private var pendingPlayRequestedAtMs: Long = 0L
+    private var autoLaunchRunnable: Runnable? = null
 
     private val runtime: GeckoRuntime by lazy {
         getOrCreateRuntime(context)
@@ -130,10 +133,14 @@ class TubeGeckoController(
     private val helperMessageDelegate = object : WebExtension.MessageDelegate {
         override fun onConnect(port: WebExtension.Port) {
             helperPort = port
+            port.postMessage(JSONObject().put("cmd", "ack"))
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, p: WebExtension.Port) {
                     val obj = message as? JSONObject ?: return
                     when (obj.optString("type")) {
+                        "helperReady" -> {
+                            p.postMessage(JSONObject().put("cmd", "ack"))
+                        }
                         "streamFound" -> {
                             val headerMap = HashMap<String, String>()
                             obj.optJSONObject("headers")?.let { hObj ->
@@ -148,6 +155,7 @@ class TubeGeckoController(
                                 url = obj.optString("url"),
                                 label = obj.optString("label"),
                                 title = obj.optString("title"),
+                                mimeType = obj.optString("mimeType"),
                                 isPlay = obj.optBoolean("isPlay", false),
                                 extraHeaders = headerMap
                             )
@@ -216,6 +224,7 @@ class TubeGeckoController(
             setProgressDelegate(progressDelegate)
             setContentDelegate(contentDelegate)
             setPermissionDelegate(permissionDelegate)
+            setMediaSessionDelegate(mediaSessionDelegate)
             setScrollDelegate(scrollDelegate)
             open(runtime)
             runtime.webExtensionController.setTabActive(this, true)
@@ -353,7 +362,10 @@ class TubeGeckoController(
     }
 
     fun pauseMediaInPage() {
-        helperPort?.postMessage(JSONObject().put("cmd", "pauseMedia"))
+        mainHandler.post {
+            activeMediaSession?.pause()
+            helperPort?.postMessage(JSONObject().put("cmd", "pauseMedia"))
+        }
     }
 
     fun clearPrivateData() {
@@ -375,6 +387,7 @@ class TubeGeckoController(
         url: String,
         label: String,
         title: String,
+        mimeType: String = "",
         isPlay: Boolean,
         extraHeaders: Map<String, String> = emptyMap()
     ) {
@@ -388,17 +401,17 @@ class TubeGeckoController(
             url = url,
             rawLabel = label,
             title = title,
-            headers = headers
+            headers = headers,
+            mimeType = mimeType
         ) ?: return
 
         val sorted = streamCollection.add(stream)
         mainHandler.post {
             _detectedStreams.value = sorted
             val now = System.currentTimeMillis()
-            val withinPendingPlay = (now - pendingPlayRequestedAtMs) <= 2500L
+            val withinPendingPlay = (now - pendingPlayRequestedAtMs) <= 3000L
             if ((isPlay || withinPendingPlay) && desiredAutoNativePlayer) {
-                pendingPlayRequestedAtMs = 0L
-                launchBestNativePlayer(sorted, title.ifBlank { pendingPlayTitle })
+                scheduleAutoNativeLaunch(title.ifBlank { pendingPlayTitle })
             }
         }
     }
@@ -407,18 +420,29 @@ class TubeGeckoController(
         mainHandler.post {
             if (url.startsWith("http", ignoreCase = true)) {
                 handleStreamFound(url, "", title, isPlay = true)
-                return@post
             }
-            if (!desiredAutoNativePlayer) return@post
-            val current = streamCollection.getSorted()
-            if (current.isNotEmpty()) {
-                launchBestNativePlayer(current, title)
-            } else {
-                // Wait briefly for webRequest / page-world hook to deliver the stream URL
-                pendingPlayTitle = title
-                pendingPlayRequestedAtMs = System.currentTimeMillis()
+            if (desiredAutoNativePlayer) {
+                scheduleAutoNativeLaunch(title)
             }
         }
+    }
+
+    private fun scheduleAutoNativeLaunch(title: String) {
+        if (!desiredAutoNativePlayer) return
+        if (title.isNotBlank()) pendingPlayTitle = title
+        pendingPlayRequestedAtMs = System.currentTimeMillis()
+
+        autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            val sorted = streamCollection.getSorted()
+            if (sorted.isNotEmpty() && desiredAutoNativePlayer) {
+                pendingPlayRequestedAtMs = 0L
+                launchBestNativePlayer(sorted, pendingPlayTitle)
+            }
+        }
+        autoLaunchRunnable = task
+        // Wait 350ms so simultaneous master.m3u8 + high-res flashvars variants arrive first
+        mainHandler.postDelayed(task, 350L)
     }
 
     private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String) {
@@ -558,6 +582,25 @@ class TubeGeckoController(
             return GeckoResult.fromValue(
                 if (allow) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY
             )
+        }
+    }
+
+    private val mediaSessionDelegate = object : MediaSession.Delegate {
+        override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+            activeMediaSession = mediaSession
+        }
+
+        override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+            if (activeMediaSession === mediaSession) {
+                activeMediaSession = null
+            }
+        }
+
+        override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+            activeMediaSession = mediaSession
+            if (desiredAutoNativePlayer) {
+                scheduleAutoNativeLaunch(_uiState.value.title)
+            }
         }
     }
 

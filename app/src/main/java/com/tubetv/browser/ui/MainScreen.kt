@@ -302,7 +302,38 @@ fun MainScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // 9. Lightweight Toast Banner
+        // 9. Stream Ready badge in browser when Native Player isn't currently open
+        AnimatedVisibility(
+            visible = !isHomeScreen &&
+                playerSession == null &&
+                detectedStreams.isNotEmpty() &&
+                !topBarVisible &&
+                !drawerOpen &&
+                activeModal == ActiveModal.None,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(18.dp)
+        ) {
+            val best = detectedStreams.first()
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(TvColors.Surface.copy(alpha = 0.88f))
+                    .border(1.dp, TvColors.AccentAmber, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "${best.displayLabel} Ready • Menu → Play",
+                    color = TvColors.AccentAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 10. Lightweight Toast Banner
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),

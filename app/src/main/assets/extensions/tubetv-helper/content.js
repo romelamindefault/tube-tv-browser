@@ -17,6 +17,7 @@
             url: url,
             label: label || '',
             title: document.title || '',
+            mimeType: '',
             isPlay: !!isPlay
         });
     }
@@ -51,7 +52,6 @@
         return false;
     }
 
-    // Listen to capture-phase DOM media events (crosses Gecko Xray boundary cleanly)
     document.addEventListener('loadedmetadata', function (e) {
         var t = e && e.target;
         if (t && t.tagName === 'VIDEO') {
@@ -63,6 +63,7 @@
         var t = e && e.target;
         if (!t || t.tagName !== 'VIDEO') return;
         if (isLikelyPreviewClip(t)) return;
+        try { window.dispatchEvent(new CustomEvent('__tubetv_scan')); } catch (err) {}
         scanVideoElement(t, true);
         send({
             type: 'videoPlayStarted',
@@ -74,7 +75,6 @@
     document.addEventListener('play', onPlayEvent, true);
     document.addEventListener('playing', onPlayEvent, true);
 
-    // Bridge messages posted from the page-context hook script
     window.addEventListener('message', function (ev) {
         if (!ev || ev.source !== window || !ev.data || ev.data.__tubetv !== true) return;
         var d = ev.data;
@@ -85,7 +85,6 @@
         }
     });
 
-    // Inject lightweight page-world script to read player quality configs & hook fetch/XHR
     function injectPageHook() {
         try {
             var code = `
@@ -160,8 +159,9 @@
       }
     } catch (e) {}
   }
-  setTimeout(scanPageConfigs, 1000);
-  setTimeout(scanPageConfigs, 3000);
+  window.addEventListener('__tubetv_scan', scanPageConfigs);
+  setTimeout(scanPageConfigs, 800);
+  setTimeout(scanPageConfigs, 2500);
 })();`;
             var s = document.createElement('script');
             s.textContent = code;
@@ -180,8 +180,14 @@
         if (msg && msg.cmd === 'pauseMedia') {
             try {
                 document.querySelectorAll('video,audio').forEach(function (m) {
-                    try { m.pause(); } catch (e) {}
+                    try {
+                        m.muted = true;
+                        m.pause();
+                    } catch (e) {}
                 });
+                if (document.fullscreenElement && document.exitFullscreen) {
+                    document.exitFullscreen().catch(() => {});
+                }
             } catch (e) {}
         }
     });

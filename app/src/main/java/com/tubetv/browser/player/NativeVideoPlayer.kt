@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -200,7 +201,7 @@ fun NativeVideoPlayer(
             .build()
             .apply {
                 playWhenReady = true
-                setMediaItem(MediaItem.fromUri(session.primaryStream.url))
+                setMediaItem(buildMediaItem(session.primaryStream))
                 prepare()
             }
     }
@@ -338,7 +339,7 @@ fun NativeVideoPlayer(
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                     .setForceHighestSupportedBitrate(true)
                     .build()
-                exoPlayer.setMediaItem(MediaItem.fromUri(option.stream.url), resumePos)
+                exoPlayer.setMediaItem(buildMediaItem(option.stream), resumePos)
                 exoPlayer.playWhenReady = resumePlay
                 exoPlayer.prepare()
                 activeResolutionLabel = option.label
@@ -774,6 +775,18 @@ fun NativeVideoPlayer(
             }
         }
     }
+}
+
+private fun buildMediaItem(stream: VideoStream): MediaItem {
+    val builder = MediaItem.Builder().setUri(stream.url)
+    val mime = stream.mimeType?.lowercase().orEmpty()
+    when {
+        mime.contains("mpegurl") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        mime.contains("dash") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+        mime.contains("mp4") -> builder.setMimeType(MimeTypes.VIDEO_MP4)
+        mime.contains("webm") -> builder.setMimeType(MimeTypes.VIDEO_WEBM)
+    }
+    return builder.build()
 }
 
 private fun extractAdaptiveVideoTracks(tracks: Tracks): List<QualityOption.AdaptiveTrack> {

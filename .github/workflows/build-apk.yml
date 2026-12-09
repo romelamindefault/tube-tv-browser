@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Test, Build Universal Release APK & Update Latest Release
+    name: Test, Build Universal Release APK & Publish Versioned Release
     runs-on: ubuntu-latest
 
     steps:
@@ -58,42 +58,36 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Prepare universal release APK and checksum
+      - name: Prepare versioned release APK and checksum
         run: |
-          cp app/build/outputs/apk/release/app-release.apk TubeTV-latest.apk
-          sha256sum TubeTV-latest.apk > TubeTV-latest.apk.sha256
-          ls -lh TubeTV-latest.apk TubeTV-latest.apk.sha256
+          VERSION="v1.0.${GITHUB_RUN_NUMBER}"
+          APK_NAME="TubeTV-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_APK=$APK_NAME" >> "$GITHUB_ENV"
+          ls -lh "$APK_NAME" "${APK_NAME}.sha256"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TubeTV-Universal-APK-build-${{ github.run_number }}
+          name: TubeTV-${{ env.RELEASE_VERSION }}
           path: |
-            TubeTV-latest.apk
-            TubeTV-latest.apk.sha256
+            ${{ env.RELEASE_APK }}
+            ${{ env.RELEASE_APK }}.sha256
           retention-days: 30
 
-      - name: Publish rolling latest GitHub Release
+      - name: Publish new versioned GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f latest "$GITHUB_SHA"
-          git push -f origin latest
+          git tag -f "${RELEASE_VERSION}" "$GITHUB_SHA"
+          git push -f origin "${RELEASE_VERSION}"
 
-          NOTES="Universal Android 7.0+ (32-bit & 64-bit) GeckoView + uBlock Origin release build #${GITHUB_RUN_NUMBER} (versionCode ${GITHUB_RUN_NUMBER}, versionName 1.0.${GITHUB_RUN_NUMBER}) from commit ${GITHUB_SHA}."
-          if gh release view latest >/dev/null 2>&1; then
-            for old in TubeTV-arm64-v8a-latest.apk TubeTV-arm64-v8a-latest.apk.sha256 TubeTV-armeabi-v7a-latest.apk TubeTV-armeabi-v7a-latest.apk.sha256; do
-              gh release delete-asset latest "$old" -y 2>/dev/null || true
-            done
-            gh release upload latest TubeTV-latest.apk TubeTV-latest.apk.sha256 --clobber
-            gh release edit latest \
-              --title "TubeTV Latest (Build #${GITHUB_RUN_NUMBER})" \
-              --notes "$NOTES"
-          else
-            gh release create latest TubeTV-latest.apk TubeTV-latest.apk.sha256 \
-              --latest \
-              --title "TubeTV Latest (Build #${GITHUB_RUN_NUMBER})" \
-              --notes "$NOTES"
-          fi
+          NOTES="Universal Android 7.0+ (32-bit & 64-bit) GeckoView + uBlock Origin + Media3 ExoPlayer release ${RELEASE_VERSION} (versionCode ${GITHUB_RUN_NUMBER}) from commit ${GITHUB_SHA}."
+          gh release create "${RELEASE_VERSION}" "${RELEASE_APK}" "${RELEASE_APK}.sha256" \
+            --latest \
+            --title "TubeTV ${RELEASE_VERSION}" \
+            --notes "$NOTES"

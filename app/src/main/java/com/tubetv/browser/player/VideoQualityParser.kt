@@ -76,7 +76,8 @@ object VideoQualityParser {
         url: String,
         rawLabel: String = "",
         title: String? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        mimeType: String? = null
     ): VideoStream? {
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return null
@@ -91,10 +92,13 @@ object VideoQualityParser {
             if (lower.contains(hint)) return null
         }
 
+        val mimeLower = mimeType?.lowercase().orEmpty()
         val isAdaptive = pathOnly.endsWith(".m3u8") ||
             pathOnly.endsWith(".mpd") ||
             lower.contains(".m3u8?") ||
-            lower.contains(".mpd?")
+            lower.contains(".mpd?") ||
+            mimeLower.contains("mpegurl") ||
+            mimeLower.contains("dash+xml")
 
         val height = maxOf(parseHeightPx(rawLabel), parseHeightPx(lower))
         val label = if (rawLabel.isNotBlank()) {
@@ -109,7 +113,8 @@ object VideoQualityParser {
             heightPx = height,
             isAdaptive = isAdaptive,
             headers = headers,
-            title = title?.trim()?.takeIf { it.isNotEmpty() }
+            title = title?.trim()?.takeIf { it.isNotEmpty() },
+            mimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -172,7 +177,8 @@ class StreamCollection {
                 isAdaptive = existing.isAdaptive || stream.isAdaptive,
                 label = if (stream.heightPx >= existing.heightPx && stream.label.isNotBlank()) stream.label else existing.label,
                 headers = existing.headers + stream.headers,
-                title = stream.title ?: existing.title
+                title = stream.title ?: existing.title,
+                mimeType = stream.mimeType ?: existing.mimeType
             )
         }
         return sortedStreamsLocked()

@@ -55,4 +55,15 @@ class VideoStreamDetectorTest {
         assertTrue(best.isAdaptive)
         assertEquals("https://cdn.site.com/master.m3u8", best.url)
     }
+
+    @Test
+    fun detectsExtensionlessStreamByMimeType() {
+        val obfuscated = VideoQualityParser.inspectDomStream(
+            url = "https://cdn.site.com/stream/abc123?token=xyz",
+            mimeType = "application/vnd.apple.mpegurl"
+        )
+        assertNotNull(obfuscated)
+        assertTrue(obfuscated!!.isAdaptive)
+        assertEquals("application/vnd.apple.mpegurl", obfuscated.mimeType)
+    }
 }
