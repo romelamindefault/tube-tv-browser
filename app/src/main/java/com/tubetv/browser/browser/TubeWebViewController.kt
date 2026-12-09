@@ -6,6 +6,9 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -77,6 +80,8 @@ class TubeWebViewController(
     private var autoLaunchedForCurrentPage: Boolean = false
     private var pendingPlayTitle: String = ""
     private var autoLaunchRunnable: Runnable? = null
+    private var trustedTapCountForPage: Int = 0
+    private var lastTrustedTapAtMs: Long = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
     fun getOrCreateWebView(): WebView {
@@ -138,6 +143,7 @@ class TubeWebViewController(
         currentPageUrl = url
         lastPageKey = normalizePageKey(url)
         autoLaunchedForCurrentPage = false
+        trustedTapCountForPage = 0
         cancelAutoLaunch()
         streamCollection.clear()
         _detectedStreams.value = emptyList()
@@ -149,6 +155,12 @@ class TubeWebViewController(
     fun suppressAutoLaunchForCurrentPage() {
         autoLaunchedForCurrentPage = true
         cancelAutoLaunch()
+        mainHandler.post {
+            webView?.evaluateJavascript(
+                "window.__tubeTvSuppressAuto && window.__tubeTvSuppressAuto();",
+                null
+            )
+        }
     }
 
     private fun cancelAutoLaunch() {
@@ -202,7 +214,7 @@ class TubeWebViewController(
 
     fun pauseMediaInPage() {
         webView?.evaluateJavascript(
-            "document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.pause();}catch(e){}});",
+            "document.querySelectorAll('video,audio').forEach(function(m){try{m.classList.remove('__tubetv_auto_fs');m.muted=true;m.pause();}catch(e){}});",
             null
         )
     }
@@ -291,6 +303,7 @@ class TubeWebViewController(
             currentPageUrl = url
             lastPageKey = normalizePageKey(url)
             autoLaunchedForCurrentPage = false
+            trustedTapCountForPage = 0
             cancelAutoLaunch()
             streamCollection.clear()
             _detectedStreams.value = emptyList()
@@ -312,6 +325,7 @@ class TubeWebViewController(
             if (newKey.isNotEmpty() && newKey != lastPageKey) {
                 lastPageKey = newKey
                 autoLaunchedForCurrentPage = false
+                trustedTapCountForPage = 0
                 cancelAutoLaunch()
                 streamCollection.clear()
                 _detectedStreams.value = emptyList()
@@ -337,6 +351,10 @@ class TubeWebViewController(
             )
 
             view.evaluateJavascript(PageScripts.TUBE_HELPER_JS, null)
+            view.evaluateJavascript(
+                "window.__tubeTvOnPageFinished && window.__tubeTvOnPageFinished();",
+                null
+            )
             if (effectiveAdBlockEnabled) {
                 val css = adBlockEngine.buildCosmeticCss(url)
                 if (css.isNotEmpty()) {
@@ -408,6 +426,10 @@ class TubeWebViewController(
             )
             if (newProgress >= 40) {
                 view.evaluateJavascript(PageScripts.TUBE_HELPER_JS, null)
+            view.evaluateJavascript(
+                "window.__tubeTvOnPageFinished && window.__tubeTvOnPageFinished();",
+                null
+            )
             }
         }
 
@@ -450,6 +472,27 @@ class TubeWebViewController(
     private inner class TubeBridge {
         @JavascriptInterface
         fun onStreamFound(url: String, label: String, title: String, isPlay: Boolean) {
+            handleDomStream(url = url, label = label, title = title, mimeType = "", isPlay = isPlay)
+        }
+
+        @JavascriptInterface
+        fun onStreamFoundWithMime(
+            url: String,
+            label: String,
+            title: String,
+            mimeType: String,
+            isPlay: Boolean
+        ) {
+            handleDomStream(url = url, label = label, title = title, mimeType = mimeType, isPlay = isPlay)
+        }
+
+        private fun handleDomStream(
+            url: String,
+            label: String,
+            title: String,
+            mimeType: String,
+            isPlay: Boolean
+        ) {
             val page = currentPageUrl
             val headers = buildHeaders(emptyMap(), url, page)
             val stream = VideoQualityParser.inspectDomStream(
@@ -457,6 +500,7 @@ class TubeWebViewController(
                 rawLabel = label,
                 title = title,
                 headers = headers,
+                mimeType = mimeType.ifBlank { null },
                 fromNetwork = false
             ) ?: return
 
@@ -470,9 +514,87 @@ class TubeWebViewController(
         }
 
         @JavascriptInterface
+        fun requestTrustedTap(normX: Float, normY: Float) {
+            mainHandler.post {
+                if (!effectiveAutoNativePlayer || autoLaunchedForCurrentPage) return@post
+                if (normX !in 0.05f..0.95f || normY !in 0.05f..0.95f) return@post
+                if (trustedTapCountForPage >= 3) return@post
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastTrustedTapAtMs < 1200L) return@post
+                val wv = webView ?: return@post
+                if (wv.visibility != View.VISIBLE || wv.width <= 0 || wv.height <= 0) return@post
+
+                trustedTapCountForPage++
+                lastTrustedTapAtMs = nowMs
+
+                val tapX = (normX * wv.width).coerceIn(1f, (wv.width - 1).toFloat())
+                val tapY = (normY * wv.height).coerceIn(1f, (wv.height - 1).toFloat())
+                dispatchTrustedWebTap(wv, tapX, tapY)
+            }
+        }
+
+        @JavascriptInterface
         fun onPopupBlocked() {
             adBlockEngine.recordManualBlock()
         }
+    }
+
+    private fun dispatchTrustedWebTap(wv: WebView, x: Float, y: Float) {
+        val downTime = SystemClock.uptimeMillis()
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                this.pressure = 1f
+                this.size = 1f
+            }
+        )
+        val down = MotionEvent.obtain(
+            downTime,
+            downTime,
+            MotionEvent.ACTION_DOWN,
+            1,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
+        wv.dispatchTouchEvent(down)
+        down.recycle()
+
+        mainHandler.postDelayed({
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(
+                downTime,
+                upTime,
+                MotionEvent.ACTION_UP,
+                1,
+                props,
+                coords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0
+            )
+            wv.dispatchTouchEvent(up)
+            up.recycle()
+        }, 45L)
     }
 
     private fun buildHeaders(

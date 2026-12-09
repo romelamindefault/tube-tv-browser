@@ -3,9 +3,10 @@ package com.tubetv.browser.player
 /**
  * Injected JavaScript running in WebView's page world (unaffected by external CSP policies) for:
  * 1. Suppressing popunders (`window.open`)
- * 2. Deep extraction of `<video>` / `<source>` / HLS / DASH / MP4 streams, inline configs, and `/get_media` APIs
- * 3. Instant auto-launch handoff to fullscreen ExoPlayer as soon as a video page loads
- * 4. Injecting cosmetic ad-hiding CSS safely
+ * 2. Deep extraction of `<video>` / `<source>` / HLS / DASH / MP4 streams, extensionless `#EXTM3U`
+ *    playlists, inline configs, same-origin iframes, and `/get_media` APIs
+ * 3. Polling watch pages for up to 20s to auto-play slow-loading players & request trusted taps
+ * 4. Automatic fullscreen CSS/API fallback when a pure MSE `blob:` stream plays directly
  */
 object PageScripts {
 
@@ -20,10 +21,20 @@ object PageScripts {
   window.__tubeTvInstalled = true;
 
   var bridge = window.TubeTvBridge;
+  var FS_STYLE_ID = '__tubetv_fs_css';
+  var FS_CLASS = '__tubetv_auto_fs';
+
   var seenUrls = Object.create(null);
   var fetchedApis = Object.create(null);
   var postedCount = 0;
-  var nudgedPlay = false;
+  var autoSuppressed = false;
+  var playAttempts = 0;
+  var lastPlayAttemptMs = 0;
+  var trustedTaps = 0;
+  var videoPlayingSinceMs = 0;
+  var autoFsApplied = false;
+  var pollerInterval = null;
+  var pollerStartedAtMs = 0;
   var scanTimers = [];
 
   var PLAYER_OBJ_KEYS = {
@@ -36,6 +47,43 @@ object PageScripts {
   var INLINE_MEDIA_REGEX = /https?:(?:\/|\\\/){2}[^"'\s<>\\]+?\.(?:m3u8|mpd|mp4)(?:\?[^"'\s<>\\]*)?/gi;
   var INLINE_API_REGEX = /(?:https?:(?:\/|\\\/){2}[^"'\s<>\\]+)?(?:\/|\\\/)(?:video(?:\/|\\\/))?get_?media\?[^"'\s<>\\]+/gi;
 
+  var PLAYER_CONTAINER_SELECTORS =
+    '#player, #html5video, #video-player, #video_player, .video-player, .player-wrap, ' +
+    '.player-container, .mgp_videoWrapper, .video-js, .jwplayer, .plyr, .fp-player, ' +
+    '.xplayer, [id*="video-player"], [id*="video_player"], [class*="video-player"]';
+
+  var PLAY_BUTTON_SELECTORS =
+    '.vjs-big-play-button, .mgp_bigPlay, .mgp_playPause, .jw-display-icon-container, ' +
+    '.jw-icon-display, .plyr__control--overlaid, .fp-play, .fp_play, .play-button, ' +
+    '.play-btn, .btn-play, [class*="big-play"], [class*="bigPlay"], [class*="play-overlay"], ' +
+    '[class*="playOverlay"], button[aria-label="Play"], button[aria-label*="Play video"], ' +
+    'button[title="Play"], [data-testid*="play"]';
+
+  function ensureFsStyle() {
+    try {
+      if (document.getElementById(FS_STYLE_ID)) return;
+      var style = document.createElement('style');
+      style.id = FS_STYLE_ID;
+      style.textContent =
+        'video.__tubetv_auto_fs {' +
+        'position:fixed!important;inset:0!important;' +
+        'width:100vw!important;height:100vh!important;' +
+        'max-width:100vw!important;max-height:100vh!important;' +
+        'z-index:2147483647!important;background:#000!important;' +
+        'object-fit:contain!important;}';
+      (document.head || document.documentElement).appendChild(style);
+    } catch (e) {}
+  }
+
+  function removeAutoFs() {
+    try {
+      document.querySelectorAll('video.' + FS_CLASS).forEach(function(v) {
+        v.classList.remove(FS_CLASS);
+      });
+    } catch (e) {}
+    autoFsApplied = false;
+  }
+
   function cleanUrl(u) {
     if (!u || typeof u !== 'string') return '';
     return u
@@ -47,7 +95,7 @@ object PageScripts {
       .replace(/[\\"'\)\]\};,]+$/, '');
   }
 
-  function isMediaUrl(u) {
+  function isMediaUrl(u, mimeType) {
     if (!u || typeof u !== 'string') return false;
     var low = u.toLowerCase();
     if (low.indexOf('http://') !== 0 && low.indexOf('https://') !== 0) return false;
@@ -62,25 +110,37 @@ object PageScripts {
         low.indexOf('trailer') >= 0 || low.indexOf('_mini') >= 0 || low.indexOf('thumb') >= 0 ||
         low.indexOf('sprite') >= 0 || low.indexOf('preroll') >= 0 || low.indexOf('vast') >= 0 ||
         low.indexOf('vmap') >= 0) return false;
+    if (mimeType && (mimeType.indexOf('mpegurl') >= 0 || mimeType.indexOf('dash+xml') >= 0 || mimeType.indexOf('video/') === 0)) {
+      return true;
+    }
     return path.endsWith('.m3u8') || path.endsWith('.mpd') || path.endsWith('.mp4') ||
       path.endsWith('.webm') || path.endsWith('.mkv') || path.endsWith('.mov') ||
       low.indexOf('.m3u8?') >= 0 || low.indexOf('.mpd?') >= 0 || low.indexOf('.mp4?') >= 0 ||
       low.indexOf('format=hls') >= 0 || low.indexOf('format=dash') >= 0 || low.indexOf('mime=video') >= 0;
   }
 
-  function report(url, label, isPlay) {
+  function reportWithMime(url, label, mimeType, isPlay) {
     if (!bridge || !url || typeof url !== 'string') return;
     var clean = cleanUrl(url);
-    if (!isMediaUrl(clean)) return;
+    var mime = mimeType ? String(mimeType) : '';
+    if (!isMediaUrl(clean, mime)) return;
     var lbl = String(label || '');
-    var key = clean + '|' + lbl;
+    var key = clean + '|' + lbl + '|' + mime;
     if (seenUrls[key] && !isPlay) return;
     seenUrls[key] = true;
     postedCount++;
     try {
       var title = document.title || '';
-      bridge.onStreamFound(clean, lbl, title, !!isPlay);
+      if (typeof bridge.onStreamFoundWithMime === 'function') {
+        bridge.onStreamFoundWithMime(clean, lbl, title, mime, !!isPlay);
+      } else {
+        bridge.onStreamFound(clean, lbl, title, !!isPlay);
+      }
     } catch (e) {}
+  }
+
+  function report(url, label, isPlay) {
+    reportWithMime(url, label, '', isPlay);
   }
 
   function maybeFetchMediaApi(rawUrl) {
@@ -102,7 +162,7 @@ object PageScripts {
         if (!resp || !resp.ok) return null;
         return resp.text();
       }).then(function(txt) {
-        if (txt) scanResponsePayload(txt);
+        if (txt) scanResponsePayload(txt, clean);
       }).catch(function() {});
     }
   }
@@ -133,9 +193,13 @@ object PageScripts {
     }
   }
 
-  function scanResponsePayload(txt) {
+  function scanResponsePayload(txt, reqUrl) {
     if (!txt || typeof txt !== 'string') return;
     var trimmed = txt.trim();
+    if (reqUrl && trimmed.indexOf('#EXTM3U') === 0) {
+      reportWithMime(reqUrl, '', 'application/vnd.apple.mpegurl', false);
+      return;
+    }
     if (trimmed.indexOf('{') === 0 || trimmed.indexOf('[') === 0) {
       try {
         scanObject(JSON.parse(trimmed), 0);
@@ -231,30 +295,38 @@ object PageScripts {
     } catch (e) {}
   }
 
-  function scanAllVideos() {
+  function scanDocumentTree(doc) {
+    if (!doc) return;
     try {
-      var videos = document.querySelectorAll('video');
+      var videos = doc.querySelectorAll('video');
       for (var i = 0; i < videos.length; i++) {
         scanVideoElement(videos[i], false);
       }
     } catch (e) {}
-  }
-
-  function scanAll() {
-    scanAllVideos();
     try {
-      var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
+      var metas = doc.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
       for (var m = 0; m < metas.length; m++) {
         var c = metas[m].getAttribute('content');
         if (c) report(c, '', false);
       }
     } catch (e) {}
     try {
-      var ldScripts = document.querySelectorAll('script[type="application/ld+json"]');
+      var ldScripts = doc.querySelectorAll('script[type="application/ld+json"]');
       for (var l = 0; l < Math.min(ldScripts.length, 10); l++) {
-        scanResponsePayload(ldScripts[l].textContent);
+        scanResponsePayload(ldScripts[l].textContent, '');
       }
     } catch (e) {}
+    try {
+      var scripts = doc.querySelectorAll('script:not([src])');
+      var limit = Math.min(scripts.length, 45);
+      for (var s = 0; s < limit; s++) {
+        scanTextForUrls(scripts[s].textContent);
+      }
+    } catch (e) {}
+  }
+
+  function scanAll() {
+    scanDocumentTree(document);
     try {
       var globals = ['flashvars', 'initials', 'html5player', 'video_player', 'qualityItems', 'stream_data', 'playerObjList'];
       for (var g = 0; g < globals.length; g++) {
@@ -277,68 +349,230 @@ object PageScripts {
       }
     } catch (e) {}
     try {
-      var scripts = document.querySelectorAll('script:not([src])');
-      var limit = Math.min(scripts.length, 45);
-      for (var s = 0; s < limit; s++) {
-        scanTextForUrls(scripts[s].textContent);
+      var frames = document.querySelectorAll('iframe');
+      for (var f = 0; f < Math.min(frames.length, 6); f++) {
+        try {
+          if (frames[f].contentDocument) {
+            scanDocumentTree(frames[f].contentDocument);
+          }
+        } catch (ignored) {}
       }
     } catch (e) {}
   }
 
-  function nudgeMainVideo() {
-    if (postedCount > 0) return;
+  function findMainWatchVideo() {
     try {
       var videos = document.querySelectorAll('video');
-      if (!videos || videos.length === 0 || videos.length > 3) return;
+      if (!videos || videos.length === 0 || videos.length > 3) return null;
       for (var i = 0; i < videos.length; i++) {
         var v = videos[i];
         if (!v || isLikelyPreviewClip(v)) continue;
         var rect = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
         var bigEnough = rect && rect.width >= 260 && rect.height >= 140;
-        var inPlayer = !!(v.closest && v.closest('#player, #html5video, .video-player, .mgp_videoWrapper, .video-js, .jwplayer, .plyr'));
+        var inPlayer = !!(v.closest && v.closest(PLAYER_CONTAINER_SELECTORS));
         if (bigEnough || inPlayer) {
-          if (v.paused) {
-            var p = v.play();
-            if (p && p.catch) {
-              p.catch(function() {
-                try { v.muted = true; v.play().catch(function() {}); } catch (e) {}
-              });
-            }
-          }
-          if ((v.paused || !v.currentSrc) && !nudgedPlay) {
-            var playBtns = document.querySelectorAll('.vjs-big-play-button, .mgp_bigPlay, .jw-display-icon-container, .plyr__control--overlaid, [class*="big-play"], [class*="bigPlay"]');
-            for (var b = 0; b < playBtns.length; b++) {
-              var btn = playBtns[b];
-              if (btn && btn.offsetWidth > 0 && btn.offsetHeight > 0) {
-                nudgedPlay = true;
-                btn.click();
-                break;
-              }
-            }
-          }
-          break;
+          return v;
         }
       }
     } catch (e) {}
+    return null;
+  }
+
+  function findMainPlayerContainer() {
+    try {
+      var containers = document.querySelectorAll(PLAYER_CONTAINER_SELECTORS);
+      for (var i = 0; i < containers.length; i++) {
+        var el = containers[i];
+        if (!el || (el.closest && el.closest('a[href]'))) continue;
+        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (rect && rect.width >= 300 && rect.height >= 160 && rect.top >= -40 && rect.top < 900) {
+          return el;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function isElementVisibleInViewport(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    if (el.closest && el.closest('a[href]')) return null;
+    try {
+      var cs = window.getComputedStyle(el);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return null;
+    } catch (e) {}
+    var rect = el.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return null;
+    var cx = rect.left + rect.width / 2;
+    var cy = rect.top + rect.height / 2;
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+    return rect;
+  }
+
+  function findPlayOverlayButton(container) {
+    try {
+      var root = container || document;
+      var btns = root.querySelectorAll(PLAY_BUTTON_SELECTORS);
+      for (var i = 0; i < btns.length; i++) {
+        var rect = isElementVisibleInViewport(btns[i]);
+        if (rect) return { el: btns[i], rect: rect };
+      }
+      if (container) {
+        var globalBtns = document.querySelectorAll(PLAY_BUTTON_SELECTORS);
+        for (var j = 0; j < globalBtns.length; j++) {
+          var gRect = isElementVisibleInViewport(globalBtns[j]);
+          if (gRect) return { el: globalBtns[j], rect: gRect };
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function dispatchSyntheticAndTrustedClick(el, rect) {
+    if (!el) return;
+    try {
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(type) {
+        try {
+          el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+        } catch (e) {}
+      });
+      if (typeof el.click === 'function') el.click();
+    } catch (e) {}
+    if (rect && trustedTaps < 3 && bridge && typeof bridge.requestTrustedTap === 'function' &&
+        window.innerWidth > 0 && window.innerHeight > 0) {
+      var normX = (rect.left + rect.width / 2) / window.innerWidth;
+      var normY = (rect.top + rect.height / 2) / window.innerHeight;
+      if (normX >= 0.05 && normX <= 0.95 && normY >= 0.05 && normY <= 0.95) {
+        trustedTaps++;
+        try { bridge.requestTrustedTap(normX, normY); } catch (e) {}
+      }
+    }
+  }
+
+  function nudgeAutoPlayAndFullscreen() {
+    if (autoSuppressed || postedCount > 0) return;
+
+    var mainVideo = findMainWatchVideo();
+    var playerContainer = findMainPlayerContainer();
+    if (!mainVideo && !playerContainer) return;
+
+    if (mainVideo && !mainVideo.paused && mainVideo.readyState >= 2) {
+      if (!videoPlayingSinceMs) videoPlayingSinceMs = Date.now();
+      scanVideoElement(mainVideo, true);
+      if (postedCount === 0 && !autoFsApplied && (Date.now() - videoPlayingSinceMs >= 1600)) {
+        ensureFsStyle();
+        try {
+          if (mainVideo.requestFullscreen) {
+            mainVideo.requestFullscreen().catch(function() {});
+          }
+        } catch (e) {}
+        if (!document.fullscreenElement) {
+          mainVideo.classList.add(FS_CLASS);
+          autoFsApplied = true;
+        }
+      }
+      return;
+    }
+
+    var now = Date.now();
+    if (playAttempts >= 10 || (now - lastPlayAttemptMs) < 900) return;
+    playAttempts++;
+    lastPlayAttemptMs = now;
+
+    if (mainVideo && mainVideo.paused) {
+      try {
+        var p = mainVideo.play();
+        if (p && p.catch) {
+          p.catch(function() {
+            try { mainVideo.muted = true; mainVideo.play().catch(function() {}); } catch (e) {}
+          });
+        }
+      } catch (e) {}
+    }
+
+    var playBtn = findPlayOverlayButton(playerContainer || (mainVideo && mainVideo.parentElement));
+    if (playBtn) {
+      dispatchSyntheticAndTrustedClick(playBtn.el, playBtn.rect);
+    } else if (mainVideo && playAttempts >= 2 && trustedTaps < 2 && bridge &&
+        typeof bridge.requestTrustedTap === 'function' && window.innerWidth > 0 && window.innerHeight > 0) {
+      var vRect = isElementVisibleInViewport(mainVideo);
+      if (vRect) {
+        var vx = (vRect.left + vRect.width / 2) / window.innerWidth;
+        var vy = (vRect.top + vRect.height / 2) / window.innerHeight;
+        if (vx >= 0.05 && vx <= 0.95 && vy >= 0.05 && vy <= 0.95) {
+          trustedTaps++;
+          try { bridge.requestTrustedTap(vx, vy); } catch (e) {}
+        }
+      }
+    }
+  }
+
+  function stopWatchPoller() {
+    if (pollerInterval) {
+      clearInterval(pollerInterval);
+      pollerInterval = null;
+    }
+  }
+
+  function startWatchPoller() {
+    stopWatchPoller();
+    if (autoSuppressed || postedCount > 0) return;
+    pollerStartedAtMs = Date.now();
+    pollerInterval = setInterval(function() {
+      if (autoSuppressed || postedCount > 0 || autoFsApplied ||
+          (Date.now() - pollerStartedAtMs > 20000)) {
+        stopWatchPoller();
+        return;
+      }
+      scanAll();
+      nudgeAutoPlayAndFullscreen();
+    }, 500);
+  }
+
+  function clearScanTimers() {
+    while (scanTimers.length > 0) clearTimeout(scanTimers.pop());
   }
 
   function scheduleScanPass() {
-    while (scanTimers.length > 0) clearTimeout(scanTimers.pop());
+    clearScanTimers();
+    if (autoSuppressed) return;
     scanAll();
-    scanTimers.push(setTimeout(scanAll, 300));
-    scanTimers.push(setTimeout(nudgeMainVideo, 600));
-    scanTimers.push(setTimeout(scanAll, 1000));
-    scanTimers.push(setTimeout(nudgeMainVideo, 1400));
-    scanTimers.push(setTimeout(scanAll, 2400));
+    nudgeAutoPlayAndFullscreen();
+    startWatchPoller();
+    scanTimers.push(setTimeout(function() { scanAll(); nudgeAutoPlayAndFullscreen(); }, 300));
+    scanTimers.push(setTimeout(function() { scanAll(); nudgeAutoPlayAndFullscreen(); }, 900));
+    scanTimers.push(setTimeout(function() { scanAll(); nudgeAutoPlayAndFullscreen(); }, 1800));
   }
 
-  window.__tubeTvScanNow = scanAll;
+  window.__tubeTvScanNow = function() {
+    if (!autoSuppressed) {
+      scanAll();
+      nudgeAutoPlayAndFullscreen();
+    }
+  };
+  window.__tubeTvOnPageFinished = function() {
+    if (!autoSuppressed) {
+      scanAll();
+      startWatchPoller();
+      nudgeAutoPlayAndFullscreen();
+    }
+  };
   window.__tubeTvRescan = function() {
     seenUrls = Object.create(null);
     fetchedApis = Object.create(null);
     postedCount = 0;
-    nudgedPlay = false;
+    autoSuppressed = false;
+    playAttempts = 0;
+    lastPlayAttemptMs = 0;
+    trustedTaps = 0;
+    videoPlayingSinceMs = 0;
+    removeAutoFs();
     scheduleScanPass();
+  };
+  window.__tubeTvSuppressAuto = function() {
+    autoSuppressed = true;
+    clearScanTimers();
+    stopWatchPoller();
+    removeAutoFs();
   };
 
   // 3. Hook HTMLMediaElement.prototype.play for instant native player handoff
@@ -362,14 +596,15 @@ object PageScripts {
     };
   } catch (e) {}
 
-  // 4. Sniff fetch & XHR URLs and JSON/playlist responses
+  // 4. Sniff fetch & XHR URLs and JSON/playlist responses (including extensionless #EXTM3U)
   function shouldInspectUrl(u) {
     if (!u || typeof u !== 'string') return false;
     var low = u.toLowerCase();
     return low.indexOf('get_media') >= 0 || low.indexOf('getmedia') >= 0 ||
       low.indexOf('media') >= 0 || low.indexOf('playlist') >= 0 ||
       low.indexOf('source') >= 0 || low.indexOf('stream') >= 0 ||
-      low.indexOf('video') >= 0 || low.indexOf('player') >= 0 || low.indexOf('config') >= 0;
+      low.indexOf('video') >= 0 || low.indexOf('player') >= 0 || low.indexOf('config') >= 0 ||
+      low.indexOf('hls') >= 0;
   }
 
   try {
@@ -385,7 +620,9 @@ object PageScripts {
               if (!resp || !resp.clone) return;
               var ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
               if (ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0 || ct.indexOf('mpegurl') >= 0 || ct === '') {
-                resp.clone().text().then(scanResponsePayload).catch(function() {});
+                resp.clone().text().then(function(txt) {
+                  scanResponsePayload(txt, resp.url || u);
+                }).catch(function() {});
               }
             } catch (e) {}
           }).catch(function() {});
@@ -409,7 +646,7 @@ object PageScripts {
         xhr.addEventListener('load', function() {
           try {
             if (!xhr.responseType || xhr.responseType === 'text') {
-              scanResponsePayload(xhr.responseText);
+              scanResponsePayload(xhr.responseText, xhr.responseURL || xhr.__tubeTvUrl);
             } else if (xhr.responseType === 'json' && xhr.response) {
               scanObject(xhr.response, 0);
             }
@@ -420,11 +657,12 @@ object PageScripts {
     };
   } catch (e) {}
 
-  // 5. Watch for dynamically added <video> / <source> / <script>
+  // 5. Watch for dynamically added <video> / <source> / <script> / play button nodes
   try {
     var lastMutMs = 0;
     var mutTimer = null;
     var observer = new MutationObserver(function(mutations) {
+      if (autoSuppressed) return;
       var hit = false;
       for (var i = 0; i < mutations.length; i++) {
         var added = mutations[i].addedNodes;
@@ -432,7 +670,8 @@ object PageScripts {
           var node = added[j];
           if (!node || node.nodeType !== 1) continue;
           if (node.tagName === 'VIDEO' || node.tagName === 'SOURCE' || node.tagName === 'SCRIPT' ||
-              (node.querySelector && node.querySelector('video, source, script'))) {
+              node.tagName === 'IFRAME' ||
+              (node.querySelector && node.querySelector('video, source, script, iframe, button'))) {
             hit = true;
             break;
           }
@@ -445,6 +684,7 @@ object PageScripts {
         mutTimer = null;
         lastMutMs = Date.now();
         scanAll();
+        nudgeAutoPlayAndFullscreen();
       }, wait);
     });
     if (document.documentElement) {
