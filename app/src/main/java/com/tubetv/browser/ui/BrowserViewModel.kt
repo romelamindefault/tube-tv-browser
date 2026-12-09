@@ -123,6 +123,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var userManuallyPickedQuality: Boolean = false
 
     init {
+        applyEffectiveOptions(null, settings.value)
         viewModelScope.launch {
             filterListRepository.initialize()
             channelRepository.initialize()

@@ -127,6 +127,15 @@
                     } catch (e) {}
                     return;
                 }
+                if (msg.cmd === 'rescan') {
+                    try {
+                        const tabs = await browser.tabs.query({ active: true });
+                        for (const tab of tabs) {
+                            browser.tabs.sendMessage(tab.id, { cmd: 'rescan' }).catch(() => {});
+                        }
+                    } catch (e) {}
+                    return;
+                }
                 if (msg.cmd === 'setAdBlock') {
                     adBlockEnabled = msg.enabled !== false;
                     if (Array.isArray(msg.domains)) {

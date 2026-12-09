@@ -403,14 +403,29 @@ class TubeGeckoController(
         val noFragment = url.substringBefore('#')
         val queryIndex = noFragment.indexOf('?')
         val basePart = if (queryIndex >= 0) noFragment.substring(0, queryIndex) else noFragment
-        val queryPart = if (queryIndex >= 0) noFragment.substring(queryIndex) else ""
+        val rawQuery = if (queryIndex >= 0) noFragment.substring(queryIndex + 1) else ""
         val normalizedBase = basePart
             .removePrefix("https://")
             .removePrefix("http://")
             .removePrefix("www.")
             .trimEnd('/')
             .lowercase()
-        return normalizedBase + queryPart
+        if (rawQuery.isBlank()) return normalizedBase
+        val keptParams = rawQuery.split('&')
+            .filter { param ->
+                val key = param.substringBefore('=').lowercase()
+                key.isNotEmpty() &&
+                    !key.startsWith("utm_") &&
+                    key !in IGNORED_QUERY_PARAMS
+            }
+            .sorted()
+        return if (keptParams.isEmpty()) normalizedBase else "$normalizedBase?${keptParams.joinToString("&")}"
+    }
+
+    private fun requestRescanInPage() {
+        mainHandler.post {
+            helperPort?.postMessage(JSONObject().put("cmd", "rescan"))
+        }
     }
 
     fun setSessionActive(active: Boolean) {
@@ -534,7 +549,7 @@ class TubeGeckoController(
             }
         }
         autoLaunchRunnable = task
-        mainHandler.postDelayed(task, 400L)
+        mainHandler.postDelayed(task, 300L)
     }
 
     private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String): Boolean {
@@ -568,6 +583,7 @@ class TubeGeckoController(
                 _detectedStreams.value = emptyList()
                 lastAutoLaunchedUrl = null
                 cancelAutoLaunch()
+                requestRescanInPage()
             } else if (!url.isNullOrBlank()) {
                 lastLocationUrl = url
             }
@@ -741,6 +757,9 @@ class TubeGeckoController(
         private const val HELPER_NATIVE_APP = "tubetv_helper"
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0"
+        private val IGNORED_QUERY_PARAMS = setOf(
+            "ref", "from", "source", "t", "time", "autoplay", "fbclid", "gclid"
+        )
 
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "TubeTV Stream Helper",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Detects HD video streams, blocks adult ads/popups, and relays pause controls to TubeTV.",
   "browser_specific_settings": {
     "gecko": {
