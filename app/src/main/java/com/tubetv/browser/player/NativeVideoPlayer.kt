@@ -1,7 +1,14 @@
 package com.tubetv.browser.player
 
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
+import androidx.compose.runtime.key
+import androidx.compose.material.icons.rounded.Tune
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.ui.AspectRatioFrameLayout
+import com.tubetv.browser.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -94,6 +101,8 @@ import kotlinx.coroutines.delay
 fun NativeVideoPlayer(
     session: PlayerSession,
     channelName: String,
+    useTextureSurface: Boolean,
+    onToggleTextureSurface: () -> Unit,
     onCloseToWebView: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
@@ -151,11 +160,19 @@ fun NativeVideoPlayer(
     val trackSelector = remember {
         DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
+                .clearVideoSizeConstraints()
                 .setForceHighestSupportedBitrate(true)
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setExceedRendererCapabilitiesIfNecessary(false)
                 .build()
         }
+    }
+
+    val bandwidthMeter = remember {
+        DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(100_000_000L)
+            .build()
     }
 
     val httpFactory = remember(session.primaryStream.headers) {
@@ -174,8 +191,11 @@ fun NativeVideoPlayer(
     }
 
     val exoPlayer = remember(session) {
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
             .apply {
@@ -204,6 +224,22 @@ fun NativeVideoPlayer(
                 val extracted = extractAdaptiveVideoTracks(tracks)
                 if (extracted.isNotEmpty()) {
                     availableAdaptiveTracks = extracted
+                    if (selectedQuality is QualityOption.AutoHighest) {
+                        val highest = extracted.maxByOrNull { it.height * 10000L + it.bitrate }
+                        if (highest != null) {
+                            val group = tracks.groups.getOrNull(highest.groupIndex)
+                            if (group != null && !group.isTrackSelected(highest.trackIndex)) {
+                                trackSelector.parameters = trackSelector.buildUponParameters()
+                                    .setForceHighestSupportedBitrate(true)
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(group.mediaTrackGroup, highest.trackIndex)
+                                    )
+                                    .build()
+                            }
+                            activeResolutionLabel = highest.label
+                            return
+                        }
+                    }
                 }
                 val selectedFormat = extracted.firstOrNull { track ->
                     val group = tracks.groups.getOrNull(track.groupIndex)
@@ -380,21 +416,26 @@ fun NativeVideoPlayer(
                 }
             }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    keepScreenOn = true
-                    player = exoPlayer
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(useTextureSurface) {
+            AndroidView(
+                factory = { ctx ->
+                    val layoutRes = if (useTextureSurface) R.layout.player_texture_view else R.layout.player_surface_view
+                    (LayoutInflater.from(ctx).inflate(layoutRes, null) as PlayerView).apply {
+                        useController = false
+                        keepScreenOn = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         if (isBuffering && errorMessage == null) {
             CircularProgressIndicator(
@@ -452,7 +493,7 @@ fun NativeVideoPlayer(
                     fontSize = 14.sp
                 )
                 TvFocusableButton(
-                    text = "Play in WebView Instead",
+                    text = "Play in Browser Instead",
                     onClick = onCloseToWebView
                 )
             }
@@ -629,7 +670,14 @@ fun NativeVideoPlayer(
                             )
 
                             TvFocusableButton(
-                                text = "WebView",
+                                text = if (useTextureSurface) "Color: Texture" else "Fix Colors",
+                                icon = Icons.Rounded.Tune,
+                                highlighted = useTextureSurface,
+                                onClick = onToggleTextureSurface
+                            )
+
+                            TvFocusableButton(
+                                text = "Browser",
                                 icon = Icons.Rounded.Web,
                                 onClick = onCloseToWebView
                             )

@@ -48,8 +48,11 @@ class VideoStreamDetectorTest {
         assertEquals("Sample Clip", sorted[1].title)
         assertEquals(480, sorted[2].heightPx)
 
-        // Adding adaptive master HLS stream places it first so ExoPlayer handles all resolutions + highest bitrate
+        // Adding adaptive master HLS stream places it first above low-res 480p sub-playlists and MP4s
+        collection.add(VideoStream("https://cdn.site.com/480p/index.m3u8", label = "480p", heightPx = 480, isAdaptive = true))
         collection.add(VideoStream("https://cdn.site.com/master.m3u8", label = "Adaptive", isAdaptive = true))
-        assertTrue(collection.bestPrimary()!!.isAdaptive)
+        val best = collection.bestPrimary()!!
+        assertTrue(best.isAdaptive)
+        assertEquals("https://cdn.site.com/master.m3u8", best.url)
     }
 }

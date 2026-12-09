@@ -85,6 +85,8 @@ class TubeGeckoController(
     private var nextCmdId = 1
     private var lastAutoLaunchedUrl: String? = null
     private var lastAutoLaunchAtMs: Long = 0L
+    private var pendingPlayTitle: String = ""
+    private var pendingPlayRequestedAtMs: Long = 0L
 
     private val runtime: GeckoRuntime by lazy {
         getOrCreateRuntime(context)
@@ -131,13 +133,31 @@ class TubeGeckoController(
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, p: WebExtension.Port) {
                     val obj = message as? JSONObject ?: return
-                    if (obj.optString("type") == "streamFound") {
-                        handleStreamFound(
-                            url = obj.optString("url"),
-                            label = obj.optString("label"),
-                            title = obj.optString("title"),
-                            isPlay = obj.optBoolean("isPlay", false)
-                        )
+                    when (obj.optString("type")) {
+                        "streamFound" -> {
+                            val headerMap = HashMap<String, String>()
+                            obj.optJSONObject("headers")?.let { hObj ->
+                                val keys = hObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val v = hObj.optString(k)
+                                    if (v.isNotBlank()) headerMap[k] = v
+                                }
+                            }
+                            handleStreamFound(
+                                url = obj.optString("url"),
+                                label = obj.optString("label"),
+                                title = obj.optString("title"),
+                                isPlay = obj.optBoolean("isPlay", false),
+                                extraHeaders = headerMap
+                            )
+                        }
+                        "videoPlayStarted" -> {
+                            handleVideoPlayStarted(
+                                url = obj.optString("url"),
+                                title = obj.optString("title")
+                            )
+                        }
                     }
                 }
 
@@ -351,11 +371,18 @@ class TubeGeckoController(
         }
     }
 
-    private fun handleStreamFound(url: String, label: String, title: String, isPlay: Boolean) {
+    private fun handleStreamFound(
+        url: String,
+        label: String,
+        title: String,
+        isPlay: Boolean,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
         val pageUrl = _uiState.value.url
         val headers = LinkedHashMap<String, String>().apply {
             put("User-Agent", DESKTOP_UA)
             if (pageUrl.startsWith("http")) put("Referer", pageUrl)
+            putAll(extraHeaders)
         }
         val stream = VideoQualityParser.inspectDomStream(
             url = url,
@@ -367,16 +394,41 @@ class TubeGeckoController(
         val sorted = streamCollection.add(stream)
         mainHandler.post {
             _detectedStreams.value = sorted
-            if (isPlay && desiredAutoNativePlayer) {
-                val now = System.currentTimeMillis()
-                val best = sorted.firstOrNull() ?: return@post
-                if (best.url != lastAutoLaunchedUrl || (now - lastAutoLaunchAtMs) > 2500L) {
-                    lastAutoLaunchedUrl = best.url
-                    lastAutoLaunchAtMs = now
-                    pauseMediaInPage()
-                    onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
-                }
+            val now = System.currentTimeMillis()
+            val withinPendingPlay = (now - pendingPlayRequestedAtMs) <= 2500L
+            if ((isPlay || withinPendingPlay) && desiredAutoNativePlayer) {
+                pendingPlayRequestedAtMs = 0L
+                launchBestNativePlayer(sorted, title.ifBlank { pendingPlayTitle })
             }
+        }
+    }
+
+    private fun handleVideoPlayStarted(url: String, title: String) {
+        mainHandler.post {
+            if (url.startsWith("http", ignoreCase = true)) {
+                handleStreamFound(url, "", title, isPlay = true)
+                return@post
+            }
+            if (!desiredAutoNativePlayer) return@post
+            val current = streamCollection.getSorted()
+            if (current.isNotEmpty()) {
+                launchBestNativePlayer(current, title)
+            } else {
+                // Wait briefly for webRequest / page-world hook to deliver the stream URL
+                pendingPlayTitle = title
+                pendingPlayRequestedAtMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String) {
+        val best = sorted.firstOrNull() ?: return
+        val now = System.currentTimeMillis()
+        if (best.url != lastAutoLaunchedUrl || (now - lastAutoLaunchAtMs) > 2500L) {
+            lastAutoLaunchedUrl = best.url
+            lastAutoLaunchAtMs = now
+            pauseMediaInPage()
+            onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
         }
     }
 
@@ -545,7 +597,6 @@ class TubeGeckoController(
                 sharedRuntime ?: GeckoRuntime.create(
                     context.applicationContext,
                     GeckoRuntimeSettings.Builder()
-                        .screenSizeOverride(3840, 2160)
                         .doubleTapZoomingEnabled(false)
                         .inputAutoZoomEnabled(false)
                         .loginAutofillEnabled(false)

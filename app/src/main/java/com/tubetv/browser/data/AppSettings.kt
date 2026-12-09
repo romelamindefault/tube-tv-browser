@@ -9,5 +9,6 @@ data class AppSettings(
     val defaultHighestQuality: Boolean = true,
     val incognitoMode: Boolean = true,
     val clearDataOnExit: Boolean = true,
-    val defaultCursorMode: Boolean = true
+    val defaultCursorMode: Boolean = true,
+    val useTextureVideoSurface: Boolean = false
 )

@@ -230,6 +230,12 @@ fun MainScreen(viewModel: BrowserViewModel) {
             NativeVideoPlayer(
                 session = session,
                 channelName = activeChannel?.name ?: "TubeTV",
+                useTextureSurface = settings.useTextureVideoSurface,
+                onToggleTextureSurface = {
+                    val next = !settings.useTextureVideoSurface
+                    viewModel.updateSettings { it.copy(useTextureVideoSurface = next) }
+                    viewModel.showToast(if (next) "Switched to Texture video surface" else "Switched to SurfaceView")
+                },
                 onCloseToWebView = { viewModel.closeNativePlayer() },
                 onPrevChannel = { viewModel.zapPrevChannel() },
                 onNextChannel = { viewModel.zapNextChannel() }

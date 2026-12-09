@@ -20,10 +20,14 @@ android {
 
     defaultConfig {
         applicationId = "com.tubetv.browser"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 35
         versionCode = ciBuildNumber ?: 1
         versionName = if (ciBuildNumber != null) "1.0.$ciBuildNumber" else "1.0.0"
+
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -39,21 +43,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-    }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = false
         }
     }
 
@@ -68,10 +64,13 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("wasm", "dat", "json", "txt")
+        noCompress += listOf("wasm", "dat")
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -154,6 +153,7 @@ val fetchUBlock by tasks.registering {
             }
         }
         outDir.resolve("META-INF").deleteRecursively()
+        outDir.resolve("assets/thirdparties/urlhaus-filter/urlhaus-filter-online.txt").delete()
 
         patchDir.copyRecursively(outDir.resolve("tvbridge"), overwrite = true)
 

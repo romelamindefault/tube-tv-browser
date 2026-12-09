@@ -25,6 +25,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_INCOGNITO_MODE, updated.incognitoMode)
             .putBoolean(KEY_CLEAR_DATA_ON_EXIT, updated.clearDataOnExit)
             .putBoolean(KEY_DEFAULT_CURSOR_MODE, updated.defaultCursorMode)
+            .putBoolean(KEY_USE_TEXTURE_SURFACE, updated.useTextureVideoSurface)
             .apply()
     }
 
@@ -34,7 +35,8 @@ class SettingsRepository(context: Context) {
         defaultHighestQuality = prefs.getBoolean(KEY_DEFAULT_HIGHEST_QUALITY, true),
         incognitoMode = prefs.getBoolean(KEY_INCOGNITO_MODE, true),
         clearDataOnExit = prefs.getBoolean(KEY_CLEAR_DATA_ON_EXIT, true),
-        defaultCursorMode = prefs.getBoolean(KEY_DEFAULT_CURSOR_MODE, true)
+        defaultCursorMode = prefs.getBoolean(KEY_DEFAULT_CURSOR_MODE, true),
+        useTextureVideoSurface = prefs.getBoolean(KEY_USE_TEXTURE_SURFACE, false)
     )
 
     companion object {
@@ -45,5 +47,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_INCOGNITO_MODE = "incognito_mode"
         private const val KEY_CLEAR_DATA_ON_EXIT = "clear_data_on_exit"
         private const val KEY_DEFAULT_CURSOR_MODE = "default_cursor_mode"
+        private const val KEY_USE_TEXTURE_SURFACE = "use_texture_surface"
     }
 }

@@ -186,9 +186,19 @@ class StreamCollection {
 
     private fun sortedStreamsLocked(): List<VideoStream> {
         return byUrl.values.sortedWith(
-            compareByDescending<VideoStream> { it.isAdaptive }
+            compareByDescending<VideoStream> { isMasterPlaylist(it) }
                 .thenByDescending { it.heightPx }
-                .thenByDescending { it.url.contains("1080") || it.url.contains("2160") }
+                .thenByDescending { it.isAdaptive }
+                .thenByDescending { it.url.contains("2160") || it.url.contains("1080") }
         )
+    }
+
+    private fun isMasterPlaylist(stream: VideoStream): Boolean {
+        if (!stream.isAdaptive) return false
+        val low = stream.url.lowercase()
+        if (low.contains("master.m3u8") || low.contains("playlist.m3u8") || low.endsWith(".mpd")) {
+            return true
+        }
+        return stream.heightPx == 0
     }
 }

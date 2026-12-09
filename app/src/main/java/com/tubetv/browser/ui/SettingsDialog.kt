@@ -128,6 +128,13 @@ fun SettingsDialog(
                 )
 
                 TvToggleRow(
+                    title = "Video Color Fix (Texture Mode)",
+                    subtitle = "Enable if video shows red/cyan doubling or chroma artifacts on your TV",
+                    checked = settings.useTextureVideoSurface,
+                    onToggle = { v -> onUpdateSettings { it.copy(useTextureVideoSurface = v) } }
+                )
+
+                TvToggleRow(
                     title = "Clear Browsing Data on Exit",
                     subtitle = "Automatically wipe cookies, cache, and history when closing TubeTV",
                     checked = settings.clearDataOnExit,
