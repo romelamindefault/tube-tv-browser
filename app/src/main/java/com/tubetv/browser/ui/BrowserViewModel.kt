@@ -54,8 +54,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         context = application,
         adBlockEngine = adBlockEngine,
         onAutoPlayStream = { streams, pageTitle ->
-            if (!_isHomeScreen.value) {
+            if (_isHomeScreen.value) {
+                false
+            } else {
                 launchPlayerFromStreams(streams, pageTitle)
+                true
             }
         }
     )
@@ -130,15 +133,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val current = _playerSession.value ?: return@collect
                 if (streams.isEmpty()) return@collect
                 val best = streams.first()
-                val withinUpgradeWindow = (System.currentTimeMillis() - playerLaunchedAtMs) <= 3000L
+                val withinUpgradeWindow = (System.currentTimeMillis() - playerLaunchedAtMs) <= 4000L
+                val enrichedSameUrl = best.url == current.primaryStream.url &&
+                    best.fromNetwork &&
+                    (!current.primaryStream.fromNetwork || best.headers.size > current.primaryStream.headers.size)
                 val shouldUpgradePrimary = withinUpgradeWindow &&
                     !userManuallyPickedQuality &&
                     settings.value.defaultHighestQuality &&
-                    best.url != current.primaryStream.url &&
                     (
-                        (best.isAdaptive && !current.primaryStream.isAdaptive) ||
-                        (best.isAdaptive && best.heightPx == 0 && current.primaryStream.heightPx > 0) ||
-                        (best.heightPx > current.primaryStream.heightPx)
+                        enrichedSameUrl ||
+                            (
+                                best.url != current.primaryStream.url && (
+                                    (best.fromNetwork && !current.primaryStream.fromNetwork) ||
+                                    (best.isAdaptive && !current.primaryStream.isAdaptive) ||
+                                    (best.isAdaptive && best.heightPx == 0 && current.primaryStream.heightPx > 0) ||
+                                    (best.heightPx > current.primaryStream.heightPx)
+                                )
+                            )
                     )
                 _playerSession.value = current.copy(
                     primaryStream = if (shouldUpgradePrimary) best else current.primaryStream,
@@ -429,6 +440,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             stockKeys = stockKeys,
             externalUrls = externalUrls,
             customRules = customFilters
+        )
+        val (blockedDomains, thirdPartyDomains) = filterListRepository.buildHelperBlocklists()
+        geckoController.syncHelperAdBlock(
+            enabled = effectiveAdBlock,
+            domains = blockedDomains,
+            thirdPartyDomains = thirdPartyDomains
         )
     }
 

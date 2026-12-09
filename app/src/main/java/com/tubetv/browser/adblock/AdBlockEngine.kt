@@ -36,6 +36,11 @@ class AdBlockEngine {
 
     fun getTotalRuleCount(): Int = ruleSetRef.get().totalRuleCount
 
+    fun getDomainsSnapshot(limit: Int = 2000): Pair<List<String>, List<String>> {
+        val rules = ruleSetRef.get()
+        return rules.blockedDomains.take(limit) to rules.thirdPartyBlockedDomains.take(limit)
+    }
+
     /**
      * Evaluates whether [requestUrl] initiated from [pageUrl] should be blocked.
      */

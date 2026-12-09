@@ -66,4 +66,79 @@ class VideoStreamDetectorTest {
         assertTrue(obfuscated!!.isAdaptive)
         assertEquals("application/vnd.apple.mpegurl", obfuscated.mimeType)
     }
+
+    @Test
+    fun rejectsNonVideoApiUrlsAndPreviewsAndSanitizesEscapes() {
+        assertNull(
+            VideoQualityParser.inspectDomStream(
+                url = "https://www.site.com/video/get_media?s=eyJhIjoxfQ==",
+                rawLabel = "1080"
+            )
+        )
+        assertNull(
+            VideoQualityParser.inspectDomStream(
+                url = "https://www.site.com/video/get_media?s=clip_1080p.mp4",
+                rawLabel = "1080"
+            )
+        )
+        assertNull(
+            VideoQualityParser.inspectDomStream(
+                url = "https://cdn.site.com/media/videopreview/clip_720p.mp4"
+            )
+        )
+
+        val cleaned = VideoQualityParser.sanitizeStreamUrl(
+            """https:\/\/cdn.site.com\/v\/1080p.mp4?a=1\u0026b=2&amp;c=3\"]}"""
+        )
+        assertEquals("https://cdn.site.com/v/1080p.mp4?a=1&b=2&c=3", cleaned)
+        val parsed = VideoQualityParser.inspectDomStream(
+            url = """https:\/\/cdn.site.com\/v\/1080p.mp4?a=1\u0026b=2\""",
+            rawLabel = "1080p"
+        )
+        assertNotNull(parsed)
+        assertEquals("https://cdn.site.com/v/1080p.mp4?a=1&b=2", parsed!!.url)
+        assertEquals(1080, parsed.heightPx)
+    }
+
+    @Test
+    fun ranksNetworkStreamsFirstAndMergesHeadersCaseInsensitively() {
+        val collection = StreamCollection()
+        collection.add(
+            VideoQualityParser.inspectDomStream(
+                url = "https://cdn.site.com/v_1080p.mp4?token=1",
+                rawLabel = "1080p",
+                headers = mapOf("user-agent" to "OldUA", "referer" to "https://site.com/old"),
+                fromNetwork = false
+            )!!
+        )
+        collection.add(
+            VideoQualityParser.inspectDomStream(
+                url = "https://cdn.site.com/v_720p.mp4?token=2",
+                rawLabel = "720p",
+                headers = mapOf("User-Agent" to "LiveUA", "Cookie" to "sid=abc"),
+                fromNetwork = true
+            )!!
+        )
+
+        val sorted = collection.getSorted()
+        assertEquals(2, sorted.size)
+        assertEquals("https://cdn.site.com/v_720p.mp4?token=2", sorted[0].url)
+
+        // Now network-verified headers arrive for the 1080p stream
+        collection.add(
+            VideoQualityParser.inspectDomStream(
+                url = "https://cdn.site.com/v_1080p.mp4?token=1",
+                rawLabel = "1080p",
+                headers = mapOf("User-Agent" to "LiveUA", "Referer" to "https://site.com/new"),
+                fromNetwork = true
+            )!!
+        )
+        val updated = collection.bestPrimary()!!
+        assertEquals("https://cdn.site.com/v_1080p.mp4?token=1", updated.url)
+        assertTrue(updated.fromNetwork)
+        assertEquals(1, updated.headers.keys.count { it.equals("user-agent", ignoreCase = true) })
+        assertEquals(1, updated.headers.keys.count { it.equals("referer", ignoreCase = true) })
+        assertEquals("LiveUA", updated.headers.entries.first { it.key.equals("User-Agent", ignoreCase = true) }.value)
+        assertEquals("https://site.com/new", updated.headers.entries.first { it.key.equals("Referer", ignoreCase = true) }.value)
+    }
 }

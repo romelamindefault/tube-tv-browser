@@ -14,21 +14,60 @@ object VideoQualityParser {
         ".css", ".js", ".woff", ".woff2", ".ico", ".json", ".xml"
     )
     private val PREVIEW_HINTS = arrayOf(
-        "preview", "thumb", "thumbnail", "sprite", "storyboard", "hover",
+        "preview", "videopreview", "mp4_preview", "t-preview", "/previews/",
+        "small.mp4", "trailer", "_mini", "thumb", "thumbnail", "sprite", "storyboard", "hover",
         "teaser", "trailer_mini", "_tiny", "small_preview", "mosaic",
         "preroll", "vast", "vmap", "doubleclick", "exoclick", "trafficjunky", "juicyads"
     )
+    private val NON_VIDEO_API_HINTS = arrayOf(
+        "/get_media", "/getmedia", "/api/", ".json", ".html", ".htm", ".xml"
+    )
     private val SEGMENT_HINTS = arrayOf(".ts", ".m4s", ".cmfv", ".cmfa", "seg-", "chunk-", "fragment")
+
+    fun sanitizeStreamUrl(raw: String): String {
+        return raw
+            .replace("\\/", "/")
+            .replace("\\u002f", "/")
+            .replace("\\u002F", "/")
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&")
+            .trim()
+            .trimEnd('\\', '"', '\'', ')', ']', '}', ';', ',')
+    }
+
+    fun mergeHeadersCaseInsensitive(
+        base: Map<String, String>,
+        extra: Map<String, String>
+    ): Map<String, String> {
+        if (base.isEmpty() && extra.isEmpty()) return emptyMap()
+        val byLower = LinkedHashMap<String, Pair<String, String>>()
+        for ((k, v) in base) {
+            if (k.isBlank() || v.isBlank()) continue
+            byLower[k.lowercase()] = k to v
+        }
+        for ((k, v) in extra) {
+            if (k.isBlank() || v.isBlank()) continue
+            val low = k.lowercase()
+            val existingKey = byLower[low]?.first ?: k
+            byLower[low] = existingKey to v
+        }
+        val out = LinkedHashMap<String, String>(byLower.size)
+        for ((_, pair) in byLower) {
+            out[pair.first] = pair.second
+        }
+        return out
+    }
 
     /**
      * Checks if a network request URL looks like a playable master playlist or full video file.
      * Excludes HLS/DASH segments (`.ts`, `.m4s`) and thumbnail/ad clips.
      */
     fun inspectNetworkUrl(url: String, headers: Map<String, String> = emptyMap()): VideoStream? {
-        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+        val cleanUrl = sanitizeStreamUrl(url)
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        val lower = url.lowercase()
+        val lower = cleanUrl.lowercase()
         val pathOnly = lower.substringBefore('?').substringBefore('#')
 
         for (ext in NON_VIDEO_EXTENSIONS) {
@@ -36,6 +75,9 @@ object VideoQualityParser {
         }
         for (seg in SEGMENT_HINTS) {
             if (pathOnly.endsWith(seg) || (seg.endsWith("-") && lower.contains(seg))) return null
+        }
+        for (hint in NON_VIDEO_API_HINTS) {
+            if (lower.contains(hint)) return null
         }
         if (AdBlockEngine.isVideoAdUrl(lower)) return null
         for (hint in PREVIEW_HINTS) {
@@ -61,31 +103,37 @@ object VideoQualityParser {
         val height = parseHeightPx(lower)
         val label = formatQualityLabel(height, isAdaptive)
         return VideoStream(
-            url = url,
+            url = cleanUrl,
             label = label,
             heightPx = height,
             isAdaptive = isAdaptive,
-            headers = headers
+            headers = mergeHeadersCaseInsensitive(headers, emptyMap()),
+            fromNetwork = true
         )
     }
 
     /**
-     * Inspects a URL reported from DOM `<video>` / `<source>` / JS hooks (may have explicit label).
+     * Inspects a URL reported from DOM `<video>` / `<source>` / JS hooks or webRequest metadata.
      */
     fun inspectDomStream(
         url: String,
         rawLabel: String = "",
         title: String? = null,
         headers: Map<String, String> = emptyMap(),
-        mimeType: String? = null
+        mimeType: String? = null,
+        fromNetwork: Boolean = false
     ): VideoStream? {
-        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+        val cleanUrl = sanitizeStreamUrl(url)
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        val lower = url.lowercase()
+        val lower = cleanUrl.lowercase()
         val pathOnly = lower.substringBefore('?').substringBefore('#')
         for (ext in NON_VIDEO_EXTENSIONS) {
             if (pathOnly.endsWith(ext)) return null
+        }
+        for (seg in SEGMENT_HINTS) {
+            if (pathOnly.endsWith(seg) || (seg.endsWith("-") && lower.contains(seg))) return null
         }
         if (AdBlockEngine.isVideoAdUrl(lower)) return null
         for (hint in PREVIEW_HINTS) {
@@ -93,12 +141,34 @@ object VideoQualityParser {
         }
 
         val mimeLower = mimeType?.lowercase().orEmpty()
+        val hasVideoMime = mimeLower.startsWith("video/") ||
+            mimeLower.contains("mpegurl") ||
+            mimeLower.contains("dash+xml")
+
+        if (!hasVideoMime) {
+            for (hint in NON_VIDEO_API_HINTS) {
+                if (lower.contains(hint)) return null
+            }
+        }
+
         val isAdaptive = pathOnly.endsWith(".m3u8") ||
             pathOnly.endsWith(".mpd") ||
             lower.contains(".m3u8?") ||
             lower.contains(".mpd?") ||
+            lower.contains("format=hls") ||
+            lower.contains("format=dash") ||
             mimeLower.contains("mpegurl") ||
             mimeLower.contains("dash+xml")
+
+        val isDirectVideo = pathOnly.endsWith(".mp4") ||
+            pathOnly.endsWith(".webm") ||
+            pathOnly.endsWith(".mkv") ||
+            pathOnly.endsWith(".mov") ||
+            lower.contains(".mp4?") ||
+            lower.contains("mime=video") ||
+            mimeLower.startsWith("video/")
+
+        if (!isAdaptive && !isDirectVideo) return null
 
         val height = maxOf(parseHeightPx(rawLabel), parseHeightPx(lower))
         val label = if (rawLabel.isNotBlank()) {
@@ -108,13 +178,14 @@ object VideoQualityParser {
         }
 
         return VideoStream(
-            url = url,
+            url = cleanUrl,
             label = label,
             heightPx = height,
             isAdaptive = isAdaptive,
-            headers = headers,
+            headers = mergeHeadersCaseInsensitive(headers, emptyMap()),
             title = title?.trim()?.takeIf { it.isNotEmpty() },
-            mimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() }
+            mimeType = mimeType?.trim()?.takeIf { it.isNotEmpty() },
+            fromNetwork = fromNetwork
         )
     }
 
@@ -172,13 +243,19 @@ class StreamCollection {
         if (existing == null) {
             byUrl[stream.url] = stream
         } else {
+            val mergedHeaders = if (stream.fromNetwork || !existing.fromNetwork) {
+                VideoQualityParser.mergeHeadersCaseInsensitive(existing.headers, stream.headers)
+            } else {
+                VideoQualityParser.mergeHeadersCaseInsensitive(stream.headers, existing.headers)
+            }
             byUrl[stream.url] = existing.copy(
                 heightPx = maxOf(existing.heightPx, stream.heightPx),
                 isAdaptive = existing.isAdaptive || stream.isAdaptive,
                 label = if (stream.heightPx >= existing.heightPx && stream.label.isNotBlank()) stream.label else existing.label,
-                headers = existing.headers + stream.headers,
+                headers = mergedHeaders,
                 title = stream.title ?: existing.title,
-                mimeType = stream.mimeType ?: existing.mimeType
+                mimeType = stream.mimeType ?: existing.mimeType,
+                fromNetwork = existing.fromNetwork || stream.fromNetwork
             )
         }
         return sortedStreamsLocked()
@@ -192,7 +269,9 @@ class StreamCollection {
 
     private fun sortedStreamsLocked(): List<VideoStream> {
         return byUrl.values.sortedWith(
-            compareByDescending<VideoStream> { isMasterPlaylist(it) }
+            compareByDescending<VideoStream> { isMasterPlaylist(it) && it.fromNetwork }
+                .thenByDescending { it.fromNetwork }
+                .thenByDescending { isMasterPlaylist(it) }
                 .thenByDescending { it.heightPx }
                 .thenByDescending { it.isAdaptive }
                 .thenByDescending { it.url.contains("2160") || it.url.contains("1080") }

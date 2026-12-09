@@ -35,19 +35,38 @@
     }
 
     async function syncConfig(µb, msg) {
-        const stockKeys = Array.isArray(msg.stockKeys) ? msg.stockKeys : [];
+        const rawStockKeys = Array.isArray(msg.stockKeys) ? msg.stockKeys : [];
+        const available = µb.availableFilterLists || {};
+        const hasCatalog = Object.keys(available).length > 0;
+        const stockKeys = hasCatalog
+            ? rawStockKeys.filter(k => Object.prototype.hasOwnProperty.call(available, k))
+            : rawStockKeys;
+
         const externalUrls = Array.isArray(msg.externalUrls)
             ? msg.externalUrls.map(u => String(u).trim()).filter(Boolean)
             : [];
         const customRules = String(msg.customRules || '');
 
-        const existingImported = Array.from(µb.userSettings.importedLists || []);
+        if (µb.userSettings) {
+            µb.userSettings.parseAllABPHideFilters = true;
+            if (Object.prototype.hasOwnProperty.call(µb.userSettings, 'noCosmeticFiltering')) {
+                µb.userSettings.noCosmeticFiltering = false;
+            }
+            if (typeof µb.saveUserSettings === 'function') {
+                µb.saveUserSettings();
+            }
+        }
+
+        const existingImported = Array.from((µb.userSettings && µb.userSettings.importedLists) || []);
         const desiredExternalSet = new Set(externalUrls);
         const toRemove = existingImported.filter(u => !desiredExternalSet.has(u));
         const toImport = externalUrls.filter(u => !existingImported.includes(u));
 
-        const toSelect = [...stockKeys, ...externalUrls];
-        if (customRules.trim().length > 0 && µb.userFiltersPath) {
+        const selectedBase = stockKeys.length > 0
+            ? stockKeys
+            : Array.from(µb.selectedFilterLists || []);
+        const toSelect = [...selectedBase, ...externalUrls];
+        if (customRules.trim().length > 0 && µb.userFiltersPath && !toSelect.includes(µb.userFiltersPath)) {
             toSelect.push(µb.userFiltersPath);
         }
 
@@ -94,43 +113,80 @@
         }
     };
 
-    async function main() {
-        const µb = await waitForUBlock();
-        const port = browser.runtime.connectNative(NATIVE_APP);
+    let activePort = null;
+    let reconnectTimer = null;
+    let µBlockRef = null;
 
-        port.onMessage.addListener(async msg => {
-            if (!msg || typeof msg !== 'object') return;
-            const { id, cmd } = msg;
-            const fn = handlers[cmd];
-            if (!fn) {
-                port.postMessage({ id, ok: false, error: 'Unknown command: ' + cmd });
-                return;
-            }
-            try {
-                const result = await fn(µb, msg);
-                port.postMessage({ id, ok: true, result });
-            } catch (e) {
-                port.postMessage({ id, ok: false, error: String(e && e.message || e) });
-            }
-        });
+    function scheduleReconnect() {
+        activePort = null;
+        if (reconnectTimer) return;
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectPort();
+        }, 500);
+    }
+
+    function connectPort() {
+        if (!µBlockRef || activePort) return;
+        try {
+            const p = browser.runtime.connectNative(NATIVE_APP);
+            activePort = p;
+
+            p.onDisconnect.addListener(() => {
+                if (activePort === p) {
+                    scheduleReconnect();
+                }
+            });
+
+            p.onMessage.addListener(async msg => {
+                if (!msg || typeof msg !== 'object') return;
+                if (msg.cmd === 'ack') return;
+                const { id, cmd } = msg;
+                const fn = handlers[cmd];
+                if (!fn) {
+                    try {
+                        p.postMessage({ id, ok: false, error: 'Unknown command: ' + cmd });
+                    } catch (e) {}
+                    return;
+                }
+                try {
+                    const result = await fn(µBlockRef, msg);
+                    p.postMessage({ id, ok: true, result });
+                } catch (e) {
+                    try {
+                        p.postMessage({ id, ok: false, error: String(e && e.message || e) });
+                    } catch (ignored) {}
+                }
+            });
+
+            p.postMessage({
+                event: 'ready',
+                version: browser.runtime.getManifest().version,
+                blockedTotal: (µBlockRef.requestStats && µBlockRef.requestStats.blockedCount) || 0
+            });
+        } catch (e) {
+            scheduleReconnect();
+        }
+    }
+
+    async function main() {
+        µBlockRef = await waitForUBlock();
+        connectPort();
 
         let lastTotal = -1;
         setInterval(async () => {
+            if (!µBlockRef || !activePort) return;
             try {
-                const total = (µb.requestStats && µb.requestStats.blockedCount) || 0;
-                const page = await getPageBlocked(µb);
+                const total = (µBlockRef.requestStats && µBlockRef.requestStats.blockedCount) || 0;
+                const page = await getPageBlocked(µBlockRef);
                 if (total !== lastTotal) {
                     lastTotal = total;
-                    port.postMessage({ event: 'stats', blockedTotal: total, pageBlocked: page });
+                    activePort.postMessage({ event: 'stats', blockedTotal: total, pageBlocked: page });
                 }
-            } catch (e) { /* ignore */ }
+            } catch (e) {
+                scheduleReconnect();
+            }
         }, 1500);
-
-        port.postMessage({
-            event: 'ready',
-            version: browser.runtime.getManifest().version,
-            blockedTotal: (µb.requestStats && µb.requestStats.blockedCount) || 0
-        });
     }
 
     main().catch(e => console.error('[tubetv bridge]', e));

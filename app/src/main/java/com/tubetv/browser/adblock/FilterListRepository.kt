@@ -53,7 +53,10 @@ class FilterListRepository(
                     val defaultsById = defaults.associateBy { it.id }
                     val merged = loaded.map { existing ->
                         val def = defaultsById[existing.id]
-                        if (def != null && existing.uBlockKey == null && def.uBlockKey != null) {
+                        if (def != null &&
+                            (existing.uBlockKey == null || existing.uBlockKey == "fanboy-annoyance") &&
+                            def.uBlockKey != null
+                        ) {
                             existing.copy(uBlockKey = def.uBlockKey)
                         } else {
                             existing
@@ -359,12 +362,17 @@ class FilterListRepository(
             if (!sub.isEnabled) continue
             val key = sub.uBlockKey
             if (!key.isNullOrBlank()) {
-                stockKeys.add(key)
-                if (key == "ublock-filters") {
+                val resolvedKey = if (key == "fanboy-annoyance") "easylist-annoyances" else key
+                stockKeys.add(resolvedKey)
+                if (resolvedKey == "ublock-filters") {
                     stockKeys.add("ublock-badware")
                     stockKeys.add("ublock-privacy")
                     stockKeys.add("ublock-quick-fixes")
                     stockKeys.add("ublock-unbreak")
+                } else if (resolvedKey == "easylist-annoyances") {
+                    stockKeys.add("ublock-annoyances")
+                    stockKeys.add("easylist-chat")
+                    stockKeys.add("easylist-notifications")
                 }
             } else if (!sub.isBundled && sub.url.startsWith("http", ignoreCase = true)) {
                 externalUrls.add(sub.url)
@@ -386,6 +394,8 @@ class FilterListRepository(
         }
         return Triple(stockKeys.toList(), externalUrls.toList(), userFilters)
     }
+
+    fun buildHelperBlocklists(): Pair<List<String>, List<String>> = engine.getDomainsSnapshot(2000)
 
     private fun loadCustomRulesFromDisk(): List<String> {
         if (!customRulesFile.exists()) return emptyList()
@@ -423,11 +433,11 @@ class FilterListRepository(
         ),
         FilterListSubscription(
             id = "fanboy_annoyance",
-            name = "Fanboy's Annoyance List (Popups & Overlays)",
+            name = "Fanboy's / EasyList Annoyance List (Popups & Overlays)",
             url = "https://secure.fanboy.co.nz/fanboy-annoyance.txt",
             isBundled = false,
             isEnabled = true,
-            uBlockKey = "fanboy-annoyance"
+            uBlockKey = "easylist-annoyances"
         ),
         FilterListSubscription(
             id = "peter_lowe",

@@ -58,7 +58,7 @@ private data class PendingUBlockSync(
 class TubeGeckoController(
     private val context: Context,
     private val adBlockEngine: AdBlockEngine,
-    private val onAutoPlayStream: (List<VideoStream>, String) -> Unit
+    private val onAutoPlayStream: (List<VideoStream>, String) -> Boolean
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val streamCollection = StreamCollection()
@@ -83,6 +83,12 @@ class TubeGeckoController(
     private var desiredDesktopMode: Boolean = true
     private var desiredAdBlockEnabled: Boolean = true
     private var desiredAutoNativePlayer: Boolean = true
+    private var uBlockCurrentlyEnabled: Boolean = true
+    private var uBlockSessionBlocked: Int = 0
+    private var uBlockPageBlocked: Int = 0
+    private var helperBlockedCount: Int = 0
+    private var pendingHelperDomains: List<String> = emptyList()
+    private var pendingHelperThirdPartyDomains: List<String> = emptyList()
     private var pendingSync: PendingUBlockSync? = null
     private var nextCmdId = 1
     private var lastAutoLaunchedUrl: String? = null
@@ -100,6 +106,7 @@ class TubeGeckoController(
     private val uBlockMessageDelegate = object : WebExtension.MessageDelegate {
         override fun onConnect(port: WebExtension.Port) {
             uBlockPort = port
+            port.postMessage(JSONObject().put("cmd", "ack"))
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, p: WebExtension.Port) {
                     val obj = message as? JSONObject ?: return
@@ -110,14 +117,15 @@ class TubeGeckoController(
                             sendSyncToPort(port, sync)
                         }
                     } else if (event == "stats") {
-                        val total = obj.optInt("blockedTotal", 0)
-                        val page = obj.optInt("pageBlocked", 0)
-                        _uBlockBlockedStats.value = total to page
+                        uBlockSessionBlocked = obj.optInt("blockedTotal", uBlockSessionBlocked)
+                        uBlockPageBlocked = obj.optInt("pageBlocked", uBlockPageBlocked)
+                        publishBlockStats()
                     } else if (obj.optBoolean("ok", false)) {
                         val res = obj.optJSONObject("result")
                         if (res != null && res.has("blockedTotal")) {
-                            _uBlockBlockedStats.value =
-                                res.optInt("blockedTotal", 0) to res.optInt("pageBlocked", 0)
+                            uBlockSessionBlocked = res.optInt("blockedTotal", uBlockSessionBlocked)
+                            uBlockPageBlocked = res.optInt("pageBlocked", uBlockPageBlocked)
+                            publishBlockStats()
                         }
                     }
                 }
@@ -136,12 +144,18 @@ class TubeGeckoController(
         override fun onConnect(port: WebExtension.Port) {
             helperPort = port
             port.postMessage(JSONObject().put("cmd", "ack"))
+            sendHelperAdBlockToPort(port)
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, p: WebExtension.Port) {
                     val obj = message as? JSONObject ?: return
                     when (obj.optString("type")) {
                         "helperReady" -> {
                             p.postMessage(JSONObject().put("cmd", "ack"))
+                            sendHelperAdBlockToPort(p)
+                        }
+                        "helperAdBlocked" -> {
+                            helperBlockedCount = obj.optInt("total", helperBlockedCount)
+                            publishBlockStats()
                         }
                         "streamFound" -> {
                             val headerMap = HashMap<String, String>()
@@ -160,6 +174,8 @@ class TubeGeckoController(
                                 mimeType = obj.optString("mimeType"),
                                 contentLength = obj.optLong("contentLength", 0L),
                                 isPlay = obj.optBoolean("isPlay", false),
+                                fromNetwork = obj.optBoolean("fromNetwork", false),
+                                userAgent = obj.optString("userAgent", ""),
                                 extraHeaders = headerMap
                             )
                         }
@@ -177,6 +193,10 @@ class TubeGeckoController(
                 }
             })
         }
+    }
+
+    private fun publishBlockStats() {
+        _uBlockBlockedStats.value = (uBlockSessionBlocked + helperBlockedCount) to uBlockPageBlocked
     }
 
     init {
@@ -240,8 +260,11 @@ class TubeGeckoController(
             .accept({ ext ->
                 if (ext == null) return@accept
                 uBlockExt = ext
+                uBlockCurrentlyEnabled = true
                 ext.setMessageDelegate(uBlockMessageDelegate, UBLOCK_NATIVE_APP)
-                setUBlockExtensionEnabled(desiredAdBlockEnabled)
+                if (!desiredAdBlockEnabled) {
+                    setUBlockExtensionEnabled(false)
+                }
             }, { err ->
                 Log.e(TAG, "Failed to load uBlock Origin extension", err)
             })
@@ -299,8 +322,31 @@ class TubeGeckoController(
         )
     }
 
+    fun syncHelperAdBlock(
+        enabled: Boolean,
+        domains: List<String>,
+        thirdPartyDomains: List<String>
+    ) {
+        desiredAdBlockEnabled = enabled
+        pendingHelperDomains = domains
+        pendingHelperThirdPartyDomains = thirdPartyDomains
+        helperPort?.let { sendHelperAdBlockToPort(it) }
+    }
+
+    private fun sendHelperAdBlockToPort(port: WebExtension.Port) {
+        val msg = JSONObject().apply {
+            put("cmd", "setAdBlock")
+            put("enabled", desiredAdBlockEnabled)
+            put("domains", JSONArray(pendingHelperDomains))
+            put("thirdPartyDomains", JSONArray(pendingHelperThirdPartyDomains))
+        }
+        port.postMessage(msg)
+    }
+
     private fun setUBlockExtensionEnabled(enabled: Boolean) {
         val ext = uBlockExt ?: return
+        if (uBlockCurrentlyEnabled == enabled) return
+        uBlockCurrentlyEnabled = enabled
         val controller = runtime.webExtensionController
         val res = if (enabled) {
             controller.enable(ext, WebExtensionController.EnableSource.USER)
@@ -428,20 +474,23 @@ class TubeGeckoController(
         mimeType: String = "",
         contentLength: Long = 0L,
         isPlay: Boolean = false,
+        fromNetwork: Boolean = false,
+        userAgent: String = "",
         extraHeaders: Map<String, String> = emptyMap()
     ) {
         val pageUrl = _uiState.value.url
-        val headers = LinkedHashMap<String, String>().apply {
-            put("User-Agent", DESKTOP_UA)
+        val baseHeaders = LinkedHashMap<String, String>().apply {
+            put("User-Agent", userAgent.ifBlank { DESKTOP_UA })
             if (pageUrl.startsWith("http")) put("Referer", pageUrl)
-            putAll(extraHeaders)
         }
+        val headers = VideoQualityParser.mergeHeadersCaseInsensitive(baseHeaders, extraHeaders)
         val stream = VideoQualityParser.inspectDomStream(
             url = url,
             rawLabel = label,
             title = title,
             headers = headers,
-            mimeType = mimeType
+            mimeType = mimeType,
+            fromNetwork = fromNetwork
         ) ?: return
 
         val sorted = streamCollection.add(stream)
@@ -478,24 +527,29 @@ class TubeGeckoController(
             autoLaunchRunnable = null
             val sorted = streamCollection.getSorted()
             if (sorted.isNotEmpty() && desiredAutoNativePlayer && !autoLaunchedForCurrentPage) {
-                autoLaunchedForCurrentPage = true
-                pendingPlayRequestedAtMs = 0L
-                launchBestNativePlayer(sorted, pendingPlayTitle)
+                if (launchBestNativePlayer(sorted, pendingPlayTitle)) {
+                    autoLaunchedForCurrentPage = true
+                    pendingPlayRequestedAtMs = 0L
+                }
             }
         }
         autoLaunchRunnable = task
         mainHandler.postDelayed(task, 400L)
     }
 
-    private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String) {
-        val best = sorted.firstOrNull() ?: return
+    private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String): Boolean {
+        val best = sorted.firstOrNull() ?: return false
         val now = System.currentTimeMillis()
         if (best.url != lastAutoLaunchedUrl || (now - lastAutoLaunchAtMs) > 2500L) {
-            lastAutoLaunchedUrl = best.url
-            lastAutoLaunchAtMs = now
-            pauseMediaInPage()
-            onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
+            val launched = onAutoPlayStream(sorted, title.ifBlank { _uiState.value.title })
+            if (launched) {
+                lastAutoLaunchedUrl = best.url
+                lastAutoLaunchAtMs = now
+                pauseMediaInPage()
+            }
+            return launched
         }
+        return false
     }
 
     private val navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -686,7 +740,7 @@ class TubeGeckoController(
         private const val UBLOCK_NATIVE_APP = "tubetv_ublock"
         private const val HELPER_NATIVE_APP = "tubetv_helper"
         private const val DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
+            "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0"
 
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null

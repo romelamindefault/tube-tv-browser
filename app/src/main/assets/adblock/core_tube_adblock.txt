@@ -85,6 +85,24 @@
 ||alwingulla.com^
 ||thaudray.com^
 ||gloaphoo.net^
+||pemsrv.com^
+||orbsrv.com^
+||labadena.com^
+||doublepimp.com^
+||exdynsrv.com^
+||xlirdr.com^
+||xlivrdr.com^
+||xlviirdr.com^
+||strpjmp.com^
+||bngpt.com^
+||bngprm.com^
+||rmhfrtnd.com^
+||myfreecams.com^$third-party
+||cam4.com^$third-party
+||flirt4free.com^$third-party
+||xhamsterlive.com^$third-party
+||stripchatgirls.com^$third-party
+||liveprivates.com^$third-party
 
 ! --- General Ad & Tracking Networks ---
 ||doubleclick.net^
@@ -224,3 +242,7 @@
 ##iframe[src*="tsyndicate"]
 ##iframe[src*="magsrv"]
 ##iframe[src*="adtng"]
+##ins.adsbyexoclick
+##[data-zoneid]
+##.mgp_adOverlay
+##.removeAdsLink

@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,6 +82,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -134,17 +136,27 @@ fun NativeVideoPlayer(
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     val speeds = remember { listOf(0.5f, 1f, 1.25f, 1.5f, 2f) }
 
-    var selectedQuality by remember(session.primaryStream.url) {
+    val failedUrls = remember(session.primaryStream.url) { mutableStateListOf<String>() }
+    var manualStreamOverride by remember(session.primaryStream.url) { mutableStateOf<VideoStream?>(null) }
+
+    val candidateStreams = remember(session.primaryStream, session.variantStreams) {
+        (listOf(session.primaryStream) + session.variantStreams).distinctBy { it.url }
+    }
+    val activeStream = manualStreamOverride
+        ?: candidateStreams.firstOrNull { it.url !in failedUrls }
+        ?: session.primaryStream
+
+    var selectedQuality by remember(activeStream.url) {
         mutableStateOf<QualityOption>(
-            if (session.defaultHighestQuality) {
+            if (session.defaultHighestQuality && manualStreamOverride == null) {
                 QualityOption.AutoHighest
             } else {
-                QualityOption.DirectVariant(session.primaryStream)
+                QualityOption.DirectVariant(activeStream)
             }
         )
     }
-    var availableAdaptiveTracks by remember(session.primaryStream.url) { mutableStateOf<List<QualityOption.AdaptiveTrack>>(emptyList()) }
-    var currentTracksSnapshot by remember(session.primaryStream.url) { mutableStateOf<Tracks?>(null) }
+    var availableAdaptiveTracks by remember(activeStream.url) { mutableStateOf<List<QualityOption.AdaptiveTrack>>(emptyList()) }
+    var currentTracksSnapshot by remember(activeStream.url) { mutableStateOf<Tracks?>(null) }
 
     val qualityOptions = remember(availableAdaptiveTracks, session.variantStreams) {
         buildList {
@@ -178,22 +190,26 @@ fun NativeVideoPlayer(
             .build()
     }
 
-    val httpFactory = remember(session.primaryStream.headers) {
-        val headers = session.primaryStream.headers
-        val userAgent = headers["User-Agent"] ?: DEFAULT_DESKTOP_UA
+    val httpFactory = remember(activeStream.url, activeStream.headers) {
+        val headers = activeStream.headers
+        val userAgent = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?: DEFAULT_DESKTOP_UA
+        val filteredHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
         DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
             .apply {
-                if (headers.isNotEmpty()) {
-                    setDefaultRequestProperties(headers)
+                if (filteredHeaders.isNotEmpty()) {
+                    setDefaultRequestProperties(filteredHeaders)
                 }
             }
     }
 
-    val exoPlayer = remember(session.primaryStream.url) {
+    val exoPlayer = remember(activeStream.url, activeStream.headers) {
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderersFactory)
@@ -203,7 +219,7 @@ fun NativeVideoPlayer(
             .build()
             .apply {
                 playWhenReady = true
-                setMediaItem(buildMediaItem(session.primaryStream))
+                setMediaItem(buildMediaItem(activeStream))
                 prepare()
             }
     }
@@ -254,8 +270,24 @@ fun NativeVideoPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val nextCandidate = if (manualStreamOverride == null) {
+                    candidateStreams.firstOrNull { it.url != activeStream.url && it.url !in failedUrls }
+                } else null
+                if (nextCandidate != null) {
+                    failedUrls.add(activeStream.url)
+                    isBuffering = true
+                    errorMessage = null
+                    return
+                }
                 isBuffering = false
-                errorMessage = error.localizedMessage ?: "Stream playback failed (${error.errorCodeName})"
+                val httpCause = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()
+                errorMessage = if (httpCause != null) {
+                    "Stream blocked (HTTP ${httpCause.responseCode}) — use Play in Webpage"
+                } else {
+                    "${error.errorCodeName}: ${error.localizedMessage ?: "Cannot play stream"}"
+                }
                 hudVisible = true
             }
         }
@@ -336,15 +368,22 @@ fun NativeVideoPlayer(
             }
 
             is QualityOption.DirectVariant -> {
-                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val resumePlay = exoPlayer.playWhenReady
-                trackSelector.parameters = trackSelector.buildUponParameters()
-                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setForceHighestSupportedBitrate(true)
-                    .build()
-                exoPlayer.setMediaItem(buildMediaItem(option.stream), resumePos)
-                exoPlayer.playWhenReady = resumePlay
-                exoPlayer.prepare()
+                failedUrls.remove(option.stream.url)
+                errorMessage = null
+                isBuffering = true
+                if (option.stream.url == activeStream.url) {
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val resumePlay = exoPlayer.playWhenReady
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .setForceHighestSupportedBitrate(true)
+                        .build()
+                    exoPlayer.setMediaItem(buildMediaItem(option.stream), resumePos)
+                    exoPlayer.playWhenReady = resumePlay
+                    exoPlayer.prepare()
+                } else {
+                    manualStreamOverride = option.stream
+                }
                 activeResolutionLabel = option.label
             }
         }
@@ -499,10 +538,18 @@ fun NativeVideoPlayer(
                     color = TvColors.TextSecondary,
                     fontSize = 14.sp
                 )
-                TvFocusableButton(
-                    text = "Back to Channels",
-                    onClick = onBackClose
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvFocusableButton(
+                        text = "Play in Webpage",
+                        icon = Icons.Rounded.Web,
+                        onClick = onStayOnPage
+                    )
+                    TvFocusableButton(
+                        text = "Back",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        onClick = onBackClose
+                    )
+                }
             }
         }
 
@@ -846,4 +893,4 @@ private fun formatDuration(ms: Long): String {
 }
 
 private const val DEFAULT_DESKTOP_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0"

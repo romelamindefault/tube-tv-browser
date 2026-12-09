@@ -10,7 +10,8 @@ data class VideoStream(
     val isAdaptive: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
     val title: String? = null,
-    val mimeType: String? = null
+    val mimeType: String? = null,
+    val fromNetwork: Boolean = false
 ) {
     val displayLabel: String
         get() = when {
