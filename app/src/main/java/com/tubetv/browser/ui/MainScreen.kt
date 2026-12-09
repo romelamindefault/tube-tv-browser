@@ -1,5 +1,6 @@
 package com.tubetv.browser.ui
 
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,10 @@ fun MainScreen(viewModel: BrowserViewModel) {
 
     val effectiveAdBlock = settings.adBlockGlobalEnabled && (activeChannel?.adBlockEnabled ?: true)
 
+    LaunchedEffect(isHomeScreen, playerSession != null) {
+        viewModel.geckoController.setSessionActive(!isHomeScreen && playerSession == null)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -68,6 +74,9 @@ fun MainScreen(viewModel: BrowserViewModel) {
         // 1. Mozilla GeckoView engine surface
         AndroidView(
             factory = { viewModel.getOrCreateGeckoView() },
+            update = { gv ->
+                gv.visibility = if (isHomeScreen || playerSession != null) View.INVISIBLE else View.VISIBLE
+            },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -156,6 +165,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
             onToggleCursorMode = { viewModel.toggleCursorMode() },
             onOpenAdBlock = { viewModel.openModal(ActiveModal.AdBlock) },
             onOpenSettings = { viewModel.openModal(ActiveModal.Settings) },
+            onCloseTopBar = { viewModel.hideTopBar() },
             onAnyFocusOrInteraction = { viewModel.touchTopBar() },
             modifier = Modifier.align(Alignment.TopCenter)
         )
@@ -319,16 +329,24 @@ fun MainScreen(viewModel: BrowserViewModel) {
                 .padding(18.dp)
         ) {
             val best = detectedStreams.first()
+            val playHovered = cursorModeEnabled && cursorState.isHoveringPlayHotspot
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
-                    .background(TvColors.Surface.copy(alpha = 0.88f))
-                    .border(1.dp, TvColors.AccentAmber, RoundedCornerShape(20.dp))
+                    .background(
+                        if (playHovered) TvColors.AccentAmber.copy(alpha = 0.94f)
+                        else TvColors.Surface.copy(alpha = 0.88f)
+                    )
+                    .border(
+                        width = if (playHovered) 2.dp else 1.dp,
+                        color = if (playHovered) Color.White else TvColors.AccentAmber,
+                        shape = RoundedCornerShape(20.dp)
+                    )
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "${best.displayLabel} Ready • Menu → Play",
-                    color = TvColors.AccentAmber,
+                    text = "Play ${best.displayLabel}",
+                    color = if (playHovered) Color.Black else TvColors.AccentAmber,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )

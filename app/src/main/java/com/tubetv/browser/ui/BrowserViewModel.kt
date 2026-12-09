@@ -54,13 +54,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         context = application,
         adBlockEngine = adBlockEngine,
         onAutoPlayStream = { streams, pageTitle ->
-            launchPlayerFromStreams(streams, pageTitle)
+            if (!_isHomeScreen.value) {
+                launchPlayerFromStreams(streams, pageTitle)
+            }
         }
     )
 
     val cursorController = VirtualCursorController(
         scope = viewModelScope,
-        onTopBarTrigger = { showTopBar() }
+        onTopBarTrigger = { showTopBar() },
+        onPlayHotspotTrigger = { openStreamInNativePlayer() }
     )
 
     val channels: StateFlow<List<Channel>> = channelRepository.channels
@@ -190,6 +193,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activeModal.value = ActiveModal.None
         _playerSession.value = null
         hideTopBar()
+        applyEffectiveOptions(null, settings.value)
         geckoController.loadUrl(target)
     }
 
@@ -205,6 +209,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun launchPlayerFromStreams(streams: List<VideoStream>, title: String) {
         val primary = streams.firstOrNull() ?: return
+        hideTopBar()
+        cursorController.clearHeldKeys()
+        _channelDrawerOpen.value = false
         playerLaunchedAtMs = System.currentTimeMillis()
         userManuallyPickedQuality = false
         _playerSession.value = PlayerSession(

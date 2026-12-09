@@ -103,9 +103,9 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        // 8. When TopBar is visible, DPAD_DOWN / BACK returns immediately to GeckoView Mouse Cursor
+        // 8. When TopBar is visible, BACK returns immediately to GeckoView; D-pad moves between rows
         if (viewModel.topBarVisible.value) {
-            if (isDown && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            if (isDown && code == KeyEvent.KEYCODE_BACK) {
                 viewModel.hideTopBar()
                 return true
             }
@@ -126,7 +126,8 @@ class MainActivity : ComponentActivity() {
             val gv = viewModel.getOrCreateGeckoView()
             val session = viewModel.geckoController.getOrCreateSession()
             val scrollY = viewModel.geckoController.uiState.value.scrollY
-            if (viewModel.cursorController.handleKeyEvent(event, gv, session, scrollY)) {
+            val hasPlayHotspot = viewModel.detectedStreams.value.isNotEmpty()
+            if (viewModel.cursorController.handleKeyEvent(event, gv, session, scrollY, hasPlayHotspot = hasPlayHotspot)) {
                 return true
             }
         }

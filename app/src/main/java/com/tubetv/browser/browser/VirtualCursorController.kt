@@ -24,17 +24,19 @@ data class VirtualCursorState(
     val viewportHeight: Float = 720f,
     val isPressed: Boolean = false,
     val isHoveringMenuHotspot: Boolean = false,
+    val isHoveringPlayHotspot: Boolean = false,
     val lastActiveMs: Long = System.currentTimeMillis()
 )
 
 /**
  * Smooth 60fps mouse cursor driven by TV remote D-pad keys over GeckoView.
  * Dispatches touch taps, mouse hovers, and smooth PanZoomController edge scrolling
- * directly to GeckoView's GeckoSession, plus top-edge and top-left Menu hotspot triggers.
+ * directly to GeckoView's GeckoSession, plus top-left Menu and bottom-right Play hotspot triggers.
  */
 class VirtualCursorController(
     private val scope: CoroutineScope,
-    private val onTopBarTrigger: () -> Unit
+    private val onTopBarTrigger: () -> Unit,
+    private val onPlayHotspotTrigger: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(VirtualCursorState())
     val state: StateFlow<VirtualCursorState> = _state.asStateFlow()
@@ -49,12 +51,15 @@ class VirtualCursorController(
         val initialized = cur.viewportWidth != 1280f || cur.viewportHeight != 720f
         val newX = if (!initialized) widthPx / 2f else cur.x.coerceIn(8f, widthPx - 8f)
         val newY = if (!initialized) heightPx / 2f else cur.y.coerceIn(8f, heightPx - 8f)
+        val widthF = widthPx.toFloat()
+        val heightF = heightPx.toFloat()
         _state.value = cur.copy(
             x = newX,
             y = newY,
-            viewportWidth = widthPx.toFloat(),
-            viewportHeight = heightPx.toFloat(),
-            isHoveringMenuHotspot = isInsideMenuHotspot(newX, newY)
+            viewportWidth = widthF,
+            viewportHeight = heightF,
+            isHoveringMenuHotspot = isInsideMenuHotspot(newX, newY),
+            isHoveringPlayHotspot = isInsidePlayHotspot(newX, newY, widthF, heightF)
         )
     }
 
@@ -71,7 +76,8 @@ class VirtualCursorController(
         event: KeyEvent,
         geckoView: GeckoView?,
         session: GeckoSession?,
-        scrollY: Int
+        scrollY: Int,
+        hasPlayHotspot: Boolean = false
     ): Boolean {
         val code = event.keyCode
         val isDirection = code == KeyEvent.KEYCODE_DPAD_UP ||
@@ -124,6 +130,11 @@ class VirtualCursorController(
                 if (cur.isHoveringMenuHotspot) {
                     clearHeldKeys()
                     onTopBarTrigger()
+                    return true
+                }
+                if (hasPlayHotspot && cur.isHoveringPlayHotspot) {
+                    clearHeldKeys()
+                    onPlayHotspotTrigger()
                     return true
                 }
                 if (geckoView != null && session != null) {
@@ -203,6 +214,7 @@ class VirtualCursorController(
             x = nextX,
             y = nextY,
             isHoveringMenuHotspot = isInsideMenuHotspot(nextX, nextY),
+            isHoveringPlayHotspot = isInsidePlayHotspot(nextX, nextY, cur.viewportWidth, cur.viewportHeight),
             lastActiveMs = System.currentTimeMillis()
         )
 
@@ -327,9 +339,16 @@ class VirtualCursorController(
     private fun isInsideMenuHotspot(x: Float, y: Float): Boolean =
         x <= MENU_HOTSPOT_WIDTH_PX && y <= MENU_HOTSPOT_HEIGHT_PX
 
+    private fun isInsidePlayHotspot(x: Float, y: Float, width: Float, height: Float): Boolean =
+        width > 0f && height > 0f &&
+            x >= width - PLAY_HOTSPOT_WIDTH_PX &&
+            y >= height - PLAY_HOTSPOT_HEIGHT_PX
+
     companion object {
         private const val TOP_EDGE_HANDOFF_PX = 18f
         private const val MENU_HOTSPOT_WIDTH_PX = 180f
         private const val MENU_HOTSPOT_HEIGHT_PX = 68f
+        private const val PLAY_HOTSPOT_WIDTH_PX = 320f
+        private const val PLAY_HOTSPOT_HEIGHT_PX = 100f
     }
 }

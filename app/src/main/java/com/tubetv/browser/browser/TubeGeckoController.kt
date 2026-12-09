@@ -337,14 +337,40 @@ class TubeGeckoController(
         lastAutoLaunchedUrl = null
         lastLocationUrl = url
         autoLaunchedForCurrentPage = false
-        autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        cancelAutoLaunch()
         getOrCreateSession().loadUri(url)
     }
 
     fun suppressAutoLaunchForCurrentPage() {
         autoLaunchedForCurrentPage = true
         pendingPlayRequestedAtMs = 0L
+        cancelAutoLaunch()
+    }
+
+    private fun cancelAutoLaunch() {
         autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoLaunchRunnable = null
+    }
+
+    private fun normalizePageKey(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        val noFragment = url.substringBefore('#')
+        val queryIndex = noFragment.indexOf('?')
+        val basePart = if (queryIndex >= 0) noFragment.substring(0, queryIndex) else noFragment
+        val queryPart = if (queryIndex >= 0) noFragment.substring(queryIndex) else ""
+        val normalizedBase = basePart
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+            .lowercase()
+        return normalizedBase + queryPart
+    }
+
+    fun setSessionActive(active: Boolean) {
+        mainHandler.post {
+            geckoSession?.setActive(active)
+        }
     }
 
     fun reload() {
@@ -419,16 +445,10 @@ class TubeGeckoController(
         ) ?: return
 
         val sorted = streamCollection.add(stream)
-        val isQualifyingVideo = stream.isAdaptive ||
-            stream.heightPx >= 360 ||
-            contentLength >= 1_500_000L ||
-            isPlay
 
         mainHandler.post {
             _detectedStreams.value = sorted
-            val now = System.currentTimeMillis()
-            val withinPendingPlay = (now - pendingPlayRequestedAtMs) <= 3000L
-            if (desiredAutoNativePlayer && !autoLaunchedForCurrentPage && (isQualifyingVideo || withinPendingPlay)) {
+            if (desiredAutoNativePlayer && !autoLaunchedForCurrentPage) {
                 scheduleAutoNativeLaunch(title.ifBlank { pendingPlayTitle })
             }
         }
@@ -450,8 +470,12 @@ class TubeGeckoController(
         if (title.isNotBlank()) pendingPlayTitle = title
         pendingPlayRequestedAtMs = System.currentTimeMillis()
 
-        autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        // Do not reset the timer as additional stream candidates arrive; launch promptly
+        // once the short batching window completes.
+        if (autoLaunchRunnable != null) return
+
         val task = Runnable {
+            autoLaunchRunnable = null
             val sorted = streamCollection.getSorted()
             if (sorted.isNotEmpty() && desiredAutoNativePlayer && !autoLaunchedForCurrentPage) {
                 autoLaunchedForCurrentPage = true
@@ -460,8 +484,7 @@ class TubeGeckoController(
             }
         }
         autoLaunchRunnable = task
-        // Wait 450ms so simultaneous master.m3u8 + high-res flashvars variants + headers arrive first
-        mainHandler.postDelayed(task, 450L)
+        mainHandler.postDelayed(task, 400L)
     }
 
     private fun launchBestNativePlayer(sorted: List<VideoStream>, title: String) {
@@ -482,15 +505,17 @@ class TubeGeckoController(
             perms: MutableList<ContentPermission>,
             hasUserGesture: Boolean
         ) {
-            val prevBase = lastLocationUrl?.substringBefore('#')
-            val newBase = url?.substringBefore('#')
-            if (newBase != null && newBase != prevBase) {
+            val prevKey = normalizePageKey(lastLocationUrl)
+            val newKey = normalizePageKey(url)
+            if (newKey.isNotEmpty() && newKey != prevKey) {
                 lastLocationUrl = url
                 autoLaunchedForCurrentPage = false
                 streamCollection.clear()
                 _detectedStreams.value = emptyList()
                 lastAutoLaunchedUrl = null
-                autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+                cancelAutoLaunch()
+            } else if (!url.isNullOrBlank()) {
+                lastLocationUrl = url
             }
             _uiState.value = _uiState.value.copy(url = url ?: _uiState.value.url)
         }
@@ -551,7 +576,7 @@ class TubeGeckoController(
             lastAutoLaunchedUrl = null
             lastLocationUrl = url
             autoLaunchedForCurrentPage = false
-            autoLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+            cancelAutoLaunch()
             _uiState.value = _uiState.value.copy(
                 url = url,
                 isLoading = true,

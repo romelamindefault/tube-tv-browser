@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "TubeTV Stream Helper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Detects HD video streams and relays pause controls to TubeTV.",
   "browser_specific_settings": {
     "gecko": {

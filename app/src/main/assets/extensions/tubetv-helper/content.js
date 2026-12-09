@@ -53,10 +53,21 @@
         } catch (e) {}
     }
 
+    function scanAllVideos() {
+        try {
+            var videos = document.querySelectorAll('video');
+            for (var i = 0; i < videos.length; i++) {
+                scanVideoElement(videos[i], false);
+            }
+        } catch (e) {}
+    }
+
     document.addEventListener('loadedmetadata', function (e) {
         var t = e && e.target;
         if (t && t.tagName === 'VIDEO') {
             scanVideoElement(t, false);
+        } else {
+            scanAllVideos();
         }
     }, true);
 
@@ -66,6 +77,7 @@
         if (isLikelyPreviewClip(t)) return;
         try { window.dispatchEvent(new CustomEvent('__tubetv_scan')); } catch (err) {}
         scanVideoElement(t, true);
+        scanAllVideos();
         send({
             type: 'videoPlayStarted',
             url: t.currentSrc || t.src || '',
@@ -214,6 +226,15 @@
     } else {
         document.addEventListener('DOMContentLoaded', injectPageHook, { once: true });
     }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scanAllVideos, { once: true });
+    } else {
+        scanAllVideos();
+    }
+    setTimeout(scanAllVideos, 300);
+    setTimeout(scanAllVideos, 1000);
+    setTimeout(scanAllVideos, 2500);
 
     browser.runtime.onMessage.addListener(msg => {
         if (msg && msg.cmd === 'pauseMedia') {

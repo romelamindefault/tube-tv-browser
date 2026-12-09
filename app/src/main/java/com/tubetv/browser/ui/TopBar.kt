@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AdsClick
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
@@ -76,14 +78,22 @@ fun TopBar(
     onToggleCursorMode: () -> Unit,
     onOpenAdBlock: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCloseTopBar: () -> Unit,
     onAnyFocusOrInteraction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val channelsBtnFocus = remember { FocusRequester() }
+    val playBtnFocus = remember { FocusRequester() }
 
     LaunchedEffect(visible) {
         if (visible) {
-            runCatching { channelsBtnFocus.requestFocus() }
+            runCatching {
+                if (detectedStreams.isNotEmpty()) {
+                    playBtnFocus.requestFocus()
+                } else {
+                    channelsBtnFocus.requestFocus()
+                }
+            }
         }
     }
 
@@ -100,10 +110,11 @@ fun TopBar(
                 .border(1.dp, TvColors.BorderSubtle)
                 .onFocusChanged { if (it.hasFocus) onAnyFocusOrInteraction() }
         ) {
+            // Row 1: Navigation + Full-width URL Address Bar + Play Stream Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                    .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -111,14 +122,6 @@ fun TopBar(
                     icon = Icons.Rounded.Home,
                     contentDescription = "Channel Home",
                     onClick = onOpenHome
-                )
-
-                TvFocusableButton(
-                    text = activeChannel?.name ?: "Channels",
-                    icon = Icons.Rounded.Tv,
-                    highlighted = true,
-                    onClick = onOpenChannels,
-                    modifier = Modifier.focusRequester(channelsBtnFocus)
                 )
 
                 TvFocusableIconButton(
@@ -141,11 +144,12 @@ fun TopBar(
                     onClick = onReload
                 )
 
-                // URL / Search Bar
+                // Full-width regular URL / Search Bar
                 var urlFocused by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (urlFocused) TvColors.SurfaceFocused else TvColors.Surface)
                         .border(
@@ -162,26 +166,26 @@ fun TopBar(
                             indication = null,
                             onClick = onOpenUrlInput
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
                         tint = if (webState.url.startsWith("https://")) TvColors.AccentGreen else TvColors.TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = webState.url.ifBlank { "Enter URL or search..." },
                         color = if (webState.url.isNotBlank()) TvColors.TextPrimary else TvColors.TextSecondary,
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Detected Stream HD Launch Pill
+                // Always-visible HD Player Launch Button when streams are detected
                 if (detectedStreams.isNotEmpty()) {
                     val best = detectedStreams.first()
                     TvFocusableButton(
@@ -189,21 +193,37 @@ fun TopBar(
                         icon = Icons.Rounded.PlayCircle,
                         highlighted = true,
                         accentColor = TvColors.AccentAmber,
-                        onClick = onPlayStream
+                        onClick = onPlayStream,
+                        modifier = Modifier.focusRequester(playBtnFocus)
                     )
                 }
+            }
 
-                // Cursor / Focus Mode toggle
-                TvFocusableIconButton(
+            // Row 2: Channels + Cursor/Focus Mode + AdBlock + Settings + Hide Menu
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TvFocusableButton(
+                    text = activeChannel?.name ?: "Channels",
+                    icon = Icons.Rounded.Tv,
+                    highlighted = true,
+                    onClick = onOpenChannels,
+                    modifier = Modifier.focusRequester(channelsBtnFocus)
+                )
+
+                TvFocusableButton(
+                    text = if (cursorModeEnabled) "Mouse Cursor" else "Focus Mode",
                     icon = if (cursorModeEnabled) Icons.Rounded.Mouse else Icons.Rounded.AdsClick,
-                    contentDescription = if (cursorModeEnabled) "Cursor Mode" else "Focus Mode",
                     highlighted = cursorModeEnabled,
                     onClick = onToggleCursorMode
                 )
 
-                // AdBlock Shield Pill
                 TvFocusableButton(
-                    text = if (adBlockEnabled) "${adBlockStats.sessionBlocked} Blocked" else "AdBlock Off",
+                    text = if (adBlockEnabled) "AdBlock: ${adBlockStats.sessionBlocked}" else "AdBlock Off",
                     icon = Icons.Rounded.Shield,
                     highlighted = adBlockEnabled,
                     accentColor = if (adBlockEnabled) TvColors.AccentGreen else TvColors.AccentDanger,
@@ -214,6 +234,14 @@ fun TopBar(
                     text = "Settings",
                     icon = Icons.Rounded.Settings,
                     onClick = onOpenSettings
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                TvFocusableButton(
+                    text = "Hide Menu",
+                    icon = Icons.Rounded.Close,
+                    onClick = onCloseTopBar
                 )
             }
 

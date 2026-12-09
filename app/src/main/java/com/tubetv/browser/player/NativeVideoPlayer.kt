@@ -429,6 +429,9 @@ fun NativeVideoPlayer(
                         keepScreenOn = true
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        if (!useTextureSurface) {
+                            (videoSurfaceView as? android.view.SurfaceView)?.setZOrderMediaOverlay(true)
+                        }
                         player = exoPlayer
                     }
                 },
