@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.EditText
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
@@ -25,9 +26,21 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveTvMode()
 
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    handleBackPress()
+                }
+            }
+        )
+
         setContent {
             TubeTvTheme {
-                MainScreen(viewModel = viewModel)
+                MainScreen(
+                    viewModel = viewModel,
+                    onExitApp = { finish() }
+                )
             }
         }
     }
@@ -44,6 +57,14 @@ class MainActivity : ComponentActivity() {
         val code = event.keyCode
         val isDown = event.action == KeyEvent.ACTION_DOWN
 
+        // 0. Always own BOTH ACTION_DOWN and ACTION_UP for BACK so ComponentActivity never leaks an exit
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (isDown && event.repeatCount == 0) {
+                handleBackPress()
+            }
+            return true
+        }
+
         // 1. Hardware Channel Up/Down zaps channels when no modal text dialog is open
         if (isDown && (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_CHANNEL_DOWN)) {
             if (viewModel.activeModal.value == ActiveModal.None && currentFocus !is EditText) {
@@ -56,40 +77,28 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 2. When Native ExoPlayer is active, let NativeVideoPlayer handle all keys
+        // 2. When Native ExoPlayer is active, let NativeVideoPlayer handle all other keys
         if (viewModel.playerSession.value != null) {
             return super.dispatchKeyEvent(event)
         }
 
-        // 3. When a modal dialog is open, BACK closes it cleanly; other keys go to Compose + EditText
+        // 3. When a modal dialog is open, pass other keys to Compose + EditText
         if (viewModel.activeModal.value != ActiveModal.None) {
-            if (isDown && code == KeyEvent.KEYCODE_BACK) {
-                viewModel.closeModal()
-                return true
-            }
             return super.dispatchKeyEvent(event)
         }
 
-        // 4. When Channel Homepage is active, let Compose handle all D-pad navigation & BACK
+        // 4. When Channel Homepage is active, let Compose handle D-pad navigation
         if (viewModel.isHomeScreen.value) {
             return super.dispatchKeyEvent(event)
         }
 
-        // 5. When Channel Drawer is open, BACK closes it
+        // 5. When Channel Drawer is open, let Compose handle it
         if (viewModel.channelDrawerOpen.value) {
-            if (isDown && code == KeyEvent.KEYCODE_BACK) {
-                viewModel.toggleChannelDrawer(false)
-                return true
-            }
             return super.dispatchKeyEvent(event)
         }
 
         // 6. HTML5 fullscreen video fallback
         if (viewModel.webController.uiState.value.customFullscreenView != null) {
-            if (isDown && code == KeyEvent.KEYCODE_BACK) {
-                viewModel.webController.exitCustomFullscreen()
-                return true
-            }
             return super.dispatchKeyEvent(event)
         }
 
@@ -103,21 +112,18 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        // 8. When TopBar is visible, BACK returns immediately to WebView; D-pad moves between rows
+        // 8. When TopBar is visible, D-pad moves between rows
         if (viewModel.topBarVisible.value) {
-            if (isDown && code == KeyEvent.KEYCODE_BACK) {
-                viewModel.hideTopBar()
-                return true
-            }
             viewModel.touchTopBar()
             return super.dispatchKeyEvent(event)
         }
 
-        // 9. WebView is active: BACK navigates history or returns to Channel Homepage
-        if (isDown && code == KeyEvent.KEYCODE_BACK) {
-            if (!viewModel.webController.goBack()) {
-                viewModel.openHomeScreen()
-            }
+        // 9. Hardware Play button on video page re-launches fullscreen ExoPlayer immediately
+        if (isDown &&
+            (code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) &&
+            viewModel.detectedStreams.value.isNotEmpty()
+        ) {
+            viewModel.openStreamInNativePlayer()
             return true
         }
 
@@ -131,6 +137,38 @@ class MainActivity : ComponentActivity() {
         }
 
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleBackPress() {
+        when {
+            viewModel.activeModal.value != ActiveModal.None -> {
+                viewModel.closeModal()
+            }
+            viewModel.playerSession.value != null -> {
+                if (viewModel.playerQualityMenuOpen.value) {
+                    viewModel.setPlayerQualityMenuOpen(false)
+                } else {
+                    viewModel.closeNativePlayerStayOnPage()
+                }
+            }
+            viewModel.isHomeScreen.value -> {
+                viewModel.openModal(ActiveModal.ExitConfirm)
+            }
+            viewModel.channelDrawerOpen.value -> {
+                viewModel.toggleChannelDrawer(false)
+            }
+            viewModel.webController.uiState.value.customFullscreenView != null -> {
+                viewModel.webController.exitCustomFullscreen()
+            }
+            viewModel.topBarVisible.value -> {
+                viewModel.hideTopBar()
+            }
+            else -> {
+                if (!viewModel.webController.goBack()) {
+                    viewModel.openHomeScreen()
+                }
+            }
+        }
     }
 
     private fun enableImmersiveTvMode() {

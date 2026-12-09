@@ -119,6 +119,8 @@ fun NativeVideoPlayer(
     session: PlayerSession,
     channelName: String,
     useTextureSurface: Boolean,
+    qualityMenuVisible: Boolean,
+    onQualityMenuVisibleChange: (Boolean) -> Unit,
     onToggleTextureSurface: () -> Unit,
     onManualQualitySelected: () -> Unit,
     onBackClose: () -> Unit,
@@ -139,6 +141,7 @@ fun NativeVideoPlayer(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableLongStateOf(0L) }
     var scrubTick by remember { mutableLongStateOf(0L) }
+    var playerReleased by remember { mutableStateOf(false) }
     var activeResolutionLabel by remember(session) {
         mutableStateOf(
             if (session.defaultHighestQuality) "Highest" else session.primaryStream.displayLabel
@@ -146,7 +149,6 @@ fun NativeVideoPlayer(
     }
 
     var hudVisible by remember { mutableStateOf(true) }
-    var qualityMenuVisible by remember { mutableStateOf(false) }
     var hudInteractionTick by remember { mutableLongStateOf(0L) }
     var seekBadgeText by remember { mutableStateOf<String?>(null) }
     var seekAccumulatorSec by remember { mutableIntStateOf(0) }
@@ -250,15 +252,18 @@ fun NativeVideoPlayer(
     }
 
     LaunchedEffect(activeStream.url) {
+        if (playerReleased) return@LaunchedEffect
         activeHeadersRef.set(activeStream.headers)
         val resumeAt = pendingResumePosMs
         pendingResumePosMs = 0L
         isBuffering = true
         errorMessage = null
-        val resumePlay = if (exoPlayer.playbackState == Player.STATE_IDLE) true else exoPlayer.playWhenReady
-        exoPlayer.setMediaItem(buildMediaItem(activeStream), resumeAt)
-        exoPlayer.playWhenReady = resumePlay
-        exoPlayer.prepare()
+        runCatching {
+            val resumePlay = if (exoPlayer.playbackState == Player.STATE_IDLE) true else exoPlayer.playWhenReady
+            exoPlayer.setMediaItem(buildMediaItem(activeStream), resumeAt)
+            exoPlayer.playWhenReady = resumePlay
+            exoPlayer.prepare()
+        }
     }
 
     DisposableEffect(exoPlayer) {
@@ -364,28 +369,31 @@ fun NativeVideoPlayer(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            playerReleased = true
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            runCatching { exoPlayer.release() }
         }
     }
 
     // Periodic playback position poll
     LaunchedEffect(exoPlayer) {
-        while (true) {
-            bufferedPosMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-            if (!isScrubbing) {
-                currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        while (!playerReleased) {
+            runCatching {
+                bufferedPosMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                if (!isScrubbing) {
+                    currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                }
+                val d = exoPlayer.duration
+                if (d > 0) durationMs = d
             }
-            val d = exoPlayer.duration
-            if (d > 0) durationMs = d
             delay(250L)
         }
     }
 
     fun commitScrub() {
-        if (!isScrubbing) return
+        if (!isScrubbing || playerReleased) return
         val target = if (durationMs > 0) scrubPosMs.coerceIn(0L, durationMs) else scrubPosMs.coerceAtLeast(0L)
-        exoPlayer.seekTo(target)
+        runCatching { exoPlayer.seekTo(target) }
         currentPosMs = target
         isScrubbing = false
         hudInteractionTick = System.currentTimeMillis()
@@ -502,14 +510,17 @@ fun NativeVideoPlayer(
     }
 
     fun performRelativeSeek(deltaSec: Int) {
-        val target = (exoPlayer.currentPosition + deltaSec * 1000L).coerceAtLeast(0L)
-        val clamped = if (durationMs > 0) target.coerceAtMost(durationMs) else target
-        exoPlayer.seekTo(clamped)
-        currentPosMs = clamped
-        seekAccumulatorSec += deltaSec
-        val prefix = if (seekAccumulatorSec >= 0) "+${seekAccumulatorSec}s" else "${seekAccumulatorSec}s"
-        seekBadgeText = if (durationMs > 0) "$prefix • ${formatDuration(clamped)}" else prefix
-        seekLastTick = System.currentTimeMillis()
+        if (playerReleased) return
+        runCatching {
+            val target = (exoPlayer.currentPosition + deltaSec * 1000L).coerceAtLeast(0L)
+            val clamped = if (durationMs > 0) target.coerceAtMost(durationMs) else target
+            exoPlayer.seekTo(clamped)
+            currentPosMs = clamped
+            seekAccumulatorSec += deltaSec
+            val prefix = if (seekAccumulatorSec >= 0) "+${seekAccumulatorSec}s" else "${seekAccumulatorSec}s"
+            seekBadgeText = if (durationMs > 0) "$prefix • ${formatDuration(clamped)}" else prefix
+            seekLastTick = System.currentTimeMillis()
+        }
     }
 
     Box(
@@ -519,27 +530,13 @@ fun NativeVideoPlayer(
             .focusRequester(containerFocus)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown || playerReleased) return@onPreviewKeyEvent false
                 val code = event.nativeKeyEvent.keyCode
 
-                if (code == KeyEvent.KEYCODE_BACK) {
-                    when {
-                        qualityMenuVisible -> {
-                            qualityMenuVisible = false
-                            hudInteractionTick = System.currentTimeMillis()
-                            true
-                        }
-                        hudVisible -> {
-                            hudVisible = false
-                            true
-                        }
-                        else -> {
-                            onBackClose()
-                            true
-                        }
+                if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                    runCatching {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                     }
-                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                     hudVisible = true
                     hudInteractionTick = System.currentTimeMillis()
                     true
@@ -588,9 +585,12 @@ fun NativeVideoPlayer(
                     }
                 },
                 update = { view ->
-                    if (view.player !== exoPlayer) {
+                    if (!playerReleased && view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -875,7 +875,7 @@ fun NativeVideoPlayer(
                                 text = "Quality: ${selectedQuality.label}",
                                 icon = Icons.Rounded.HighQuality,
                                 highlighted = true,
-                                onClick = { qualityMenuVisible = !qualityMenuVisible }
+                                onClick = { onQualityMenuVisibleChange(!qualityMenuVisible) }
                             )
 
                             TvFocusableButton(
@@ -936,7 +936,7 @@ fun NativeVideoPlayer(
                             selected = isSelected,
                             onClick = {
                                 applyQuality(option)
-                                qualityMenuVisible = false
+                                onQualityMenuVisibleChange(false)
                             }
                         ) {
                             Row(
@@ -977,7 +977,7 @@ fun NativeVideoPlayer(
                 Spacer(modifier = Modifier.height(4.dp))
                 TvFocusableButton(
                     text = "Close",
-                    onClick = { qualityMenuVisible = false },
+                    onClick = { onQualityMenuVisibleChange(false) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

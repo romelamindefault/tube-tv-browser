@@ -47,7 +47,8 @@ data class WebViewUiState(
  */
 class TubeWebViewController(
     private val context: Context,
-    private val adBlockEngine: AdBlockEngine
+    private val adBlockEngine: AdBlockEngine,
+    private val onUserPlayClicked: (String, String) -> Unit = { _, _ -> }
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val streamCollection = StreamCollection()
@@ -482,6 +483,16 @@ class TubeWebViewController(
                 val tapX = (normX * wv.width).coerceIn(1f, (wv.width - 1).toFloat())
                 val tapY = (normY * wv.height).coerceIn(1f, (wv.height - 1).toFloat())
                 dispatchTrustedWebTap(wv, tapX, tapY)
+            }
+        }
+
+        @JavascriptInterface
+        fun onUserPlayClicked(url: String, title: String) {
+            if (url.startsWith("http", ignoreCase = true)) {
+                handleDomStream(url = url, label = "", title = title, mimeType = "", isPlay = true)
+            }
+            mainHandler.post {
+                onUserPlayClicked.invoke(url, title.ifBlank { _uiState.value.title })
             }
         }
 

@@ -32,6 +32,7 @@ object PageScripts {
   var lastPlayAttemptMs = 0;
   var trustedTaps = 0;
   var videoPlayingSinceMs = 0;
+  var lastUserPlayReportMs = 0;
   var autoFsApplied = false;
   var pollerInterval = null;
   var pollerStartedAtMs = 0;
@@ -565,6 +566,7 @@ object PageScripts {
     lastPlayAttemptMs = 0;
     trustedTaps = 0;
     videoPlayingSinceMs = 0;
+    lastUserPlayReportMs = 0;
     removeAutoFs();
     scheduleScanPass();
   };
@@ -574,6 +576,27 @@ object PageScripts {
     stopWatchPoller();
     removeAutoFs();
   };
+
+  function notifyUserPlayIfSuppressed(el) {
+    if (!el || isLikelyPreviewClip(el)) return;
+    scanVideoElement(el, true);
+    if (autoSuppressed && bridge && typeof bridge.onUserPlayClicked === 'function') {
+      var now = Date.now();
+      if (now - lastUserPlayReportMs > 1500) {
+        lastUserPlayReportMs = now;
+        try {
+          bridge.onUserPlayClicked(el.currentSrc || el.src || '', document.title || '');
+        } catch (e) {}
+      }
+    }
+  }
+
+  document.addEventListener('play', function(e) {
+    var t = e && e.target;
+    if (t && t.tagName === 'VIDEO') {
+      notifyUserPlayIfSuppressed(t);
+    }
+  }, true);
 
   // 3. Hook HTMLMediaElement.prototype.play for instant native player handoff
   try {
@@ -590,7 +613,7 @@ object PageScripts {
           }
           return Promise.resolve();
         }
-        scanVideoElement(el, true);
+        notifyUserPlayIfSuppressed(el);
       } catch (e) {}
       return origPlay.apply(this, arguments);
     };

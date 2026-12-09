@@ -33,6 +33,7 @@ sealed interface ActiveModal {
     data object Settings : ActiveModal
     data class ChannelEditor(val existing: Channel?) : ActiveModal
     data object ImportChannels : ActiveModal
+    data object ExitConfirm : ActiveModal
 }
 
 data class ChannelBannerState(
@@ -49,7 +50,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val webController = TubeWebViewController(
         context = application,
-        adBlockEngine = adBlockEngine
+        adBlockEngine = adBlockEngine,
+        onUserPlayClicked = { _, pageTitle ->
+            reopenNativePlayerOnUserPlay(pageTitle)
+        }
     )
 
     val cursorController = VirtualCursorController(
@@ -89,6 +93,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _playerSession = MutableStateFlow<PlayerSession?>(null)
     val playerSession: StateFlow<PlayerSession?> = _playerSession.asStateFlow()
+
+    private val _playerQualityMenuOpen = MutableStateFlow(false)
+    val playerQualityMenuOpen: StateFlow<Boolean> = _playerQualityMenuOpen.asStateFlow()
 
     private val _channelBanner = MutableStateFlow<ChannelBannerState?>(null)
     val channelBanner: StateFlow<ChannelBannerState?> = _channelBanner.asStateFlow()
@@ -180,6 +187,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openHomeScreen() {
         autoLaunchJob?.cancel()
         cursorController.clearHeldKeys()
+        _playerQualityMenuOpen.value = false
         _playerSession.value = null
         _channelDrawerOpen.value = false
         hideTopBar()
@@ -192,6 +200,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _isHomeScreen.value = false
         _activeChannel.value = channel
         _channelDrawerOpen.value = false
+        _playerQualityMenuOpen.value = false
         _playerSession.value = null
         hideTopBar()
         applyEffectiveOptions(channel, settings.value)
@@ -221,10 +230,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         _isHomeScreen.value = false
         _activeModal.value = ActiveModal.None
+        _playerQualityMenuOpen.value = false
         _playerSession.value = null
         hideTopBar()
         applyEffectiveOptions(null, settings.value)
         webController.loadUrl(target)
+    }
+
+    fun setPlayerQualityMenuOpen(open: Boolean) {
+        _playerQualityMenuOpen.value = open
+    }
+
+    fun reopenNativePlayerOnUserPlay(pageTitle: String = "") {
+        if (_isHomeScreen.value || _playerSession.value != null) return
+        suppressedPageGen = -1
+        val streams = detectedStreams.value
+        if (streams.isNotEmpty()) {
+            webController.pauseMediaInPage()
+            launchPlayerFromStreams(streams, pageTitle.ifBlank { webUiState.value.title })
+        }
     }
 
     fun openStreamInNativePlayer() {
@@ -242,6 +266,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         hideTopBar()
         cursorController.clearHeldKeys()
         _channelDrawerOpen.value = false
+        _playerQualityMenuOpen.value = false
         playerLaunchedAtMs = System.currentTimeMillis()
         userManuallyPickedQuality = false
         _playerSession.value = PlayerSession(
@@ -259,6 +284,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeNativePlayerAndGoBack() {
         autoLaunchJob?.cancel()
         suppressedPageGen = webController.pageGeneration.value
+        _playerQualityMenuOpen.value = false
         _playerSession.value = null
         webController.pauseMediaInPage()
         if (webController.uiState.value.canGoBack) {
@@ -271,6 +297,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeNativePlayerStayOnPage() {
         autoLaunchJob?.cancel()
         suppressedPageGen = webController.pageGeneration.value
+        _playerQualityMenuOpen.value = false
         webController.suppressAutoNudgeForCurrentPage()
         _playerSession.value = null
     }

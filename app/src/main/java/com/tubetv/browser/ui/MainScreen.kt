@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
@@ -21,9 +22,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -33,10 +37,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tubetv.browser.browser.VirtualCursorOverlay
 import com.tubetv.browser.player.NativeVideoPlayer
+import com.tubetv.browser.ui.components.TvFocusableButton
 import com.tubetv.browser.ui.theme.TvColors
 
 @Composable
-fun MainScreen(viewModel: BrowserViewModel) {
+fun MainScreen(
+    viewModel: BrowserViewModel,
+    onExitApp: () -> Unit = {}
+) {
     val channels by viewModel.channels.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
@@ -54,6 +62,7 @@ fun MainScreen(viewModel: BrowserViewModel) {
     val cursorModeEnabled by viewModel.cursorModeEnabled.collectAsStateWithLifecycle()
     val activeModal by viewModel.activeModal.collectAsStateWithLifecycle()
     val playerSession by viewModel.playerSession.collectAsStateWithLifecycle()
+    val playerQualityMenuOpen by viewModel.playerQualityMenuOpen.collectAsStateWithLifecycle()
     val channelBanner by viewModel.channelBanner.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
@@ -253,13 +262,15 @@ fun MainScreen(viewModel: BrowserViewModel) {
                 session = session,
                 channelName = activeChannel?.name ?: "TubeTV",
                 useTextureSurface = settings.useTextureVideoSurface,
+                qualityMenuVisible = playerQualityMenuOpen,
+                onQualityMenuVisibleChange = { viewModel.setPlayerQualityMenuOpen(it) },
                 onToggleTextureSurface = {
                     val next = !settings.useTextureVideoSurface
                     viewModel.updateSettings { it.copy(useTextureVideoSurface = next) }
                     viewModel.showToast(if (next) "Switched to Texture video surface" else "Switched to SurfaceView")
                 },
                 onManualQualitySelected = { viewModel.markManualQualitySelected() },
-                onBackClose = { viewModel.closeNativePlayerAndGoBack() },
+                onBackClose = { viewModel.closeNativePlayerStayOnPage() },
                 onStayOnPage = { viewModel.closeNativePlayerStayOnPage() },
                 onPrevChannel = { viewModel.zapPrevChannel() },
                 onNextChannel = { viewModel.zapNextChannel() }
@@ -327,6 +338,12 @@ fun MainScreen(viewModel: BrowserViewModel) {
                     onDismiss = { viewModel.closeModal() }
                 )
             }
+            ActiveModal.ExitConfirm -> {
+                ExitConfirmDialog(
+                    onStay = { viewModel.closeModal() },
+                    onConfirmExit = onExitApp
+                )
+            }
         }
 
         // 9. Stream Ready badge in browser when Native Player isn't currently open
@@ -389,6 +406,64 @@ fun MainScreen(viewModel: BrowserViewModel) {
                     color = TvColors.TextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExitConfirmDialog(
+    onStay: () -> Unit,
+    onConfirmExit: () -> Unit
+) {
+    val stayFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { stayFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 400.dp, max = 520.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(TvColors.Surface)
+                .border(1.5.dp, TvColors.BorderSubtle, RoundedCornerShape(18.dp))
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Exit TubeTV?",
+                color = TvColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Are you sure you want to close the app?",
+                color = TvColors.TextSecondary,
+                fontSize = 15.sp
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                TvFocusableButton(
+                    text = "Stay",
+                    highlighted = true,
+                    onClick = onStay,
+                    modifier = Modifier.focusRequester(stayFocus)
+                )
+                TvFocusableButton(
+                    text = "Exit App",
+                    accentColor = TvColors.AccentDanger,
+                    highlighted = true,
+                    onClick = onConfirmExit
                 )
             }
         }
